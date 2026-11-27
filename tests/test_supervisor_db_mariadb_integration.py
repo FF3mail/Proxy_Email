@@ -3,9 +3,13 @@
 Live MariaDB integration for DEV-56 (cases a–l).
 
 Requires DELTA_TEST_MARIADB_DSN pointing at a dedicated throwaway database
-(name must match (?i)(test|tmp|throwaway|scratch) or set
-DELTA_TEST_MARIADB_ALLOW_DESTRUCTIVE=1). Tests DELETE rows and must never
-run against a production database name.
+whose name contains a whole token (delimited by start/end of the name or ``_``
+or ``-``, case-insensitive): ``test``, ``tmp``, ``throwaway``, ``scratch``, or
+``dev56``; or set DELTA_TEST_MARIADB_ALLOW_DESTRUCTIVE=1. Tests DELETE rows and
+must never run against a production database name.
+
+DEV56_J_EXPECT_LEGACY_TEARDOWN: set to ``1`` only to run test j against pre-fix
+code (868c625) to prove the defect; never set in CI or on fixed code.
 """
 
 from __future__ import annotations
@@ -61,9 +65,13 @@ from supervisor_db import (
 
 DSN_ENV = 'DELTA_TEST_MARIADB_DSN'
 DESTRUCTIVE_ALLOW_ENV = 'DELTA_TEST_MARIADB_ALLOW_DESTRUCTIVE'
-_THROWAWAY_DB_RE = re.compile(r'(?i)(test|tmp|throwaway|scratch|dev56)')
+_THROWAWAY_DB_TOKEN_RE = re.compile(
+    r'(?i)(?:^|[-_])(?:test|tmp|throwaway|scratch|dev56)(?:$|[-_])'
+)
 _REFERENT_COLUMNS = 'id, username, local_inbox, local_outbox'
 _TOLERANCE_SLOW_SEC = 1.5
+_LIVE_TEST_POOLS: List[pooling.MySQLConnectionPool] = []
+_LIVE_TEST_THREADS: List[threading.Thread] = []
 
 
 def _parse_dsn(dsn: str) -> Dict[str, Any]:
@@ -94,7 +102,7 @@ def destructive_mariadb_allowed(dsn: Optional[str] = None) -> bool:
     if os.environ.get(DESTRUCTIVE_ALLOW_ENV, '').strip() == '1':
         return True
     db = _parse_dsn(raw)['database']
-    return _THROWAWAY_DB_RE.search(db) is not None
+    return _THROWAWAY_DB_TOKEN_RE.search(db) is not None
 
 
 def live_mariadb_skip_reason() -> Optional[str]:
@@ -105,8 +113,9 @@ def live_mariadb_skip_reason() -> Optional[str]:
         db = _parse_dsn(os.environ[DSN_ENV].strip())['database']
         return (
             f'destructive live tests refused: database {db!r} is not throwaway '
-            f'(name must match test|tmp|throwaway|scratch case-insensitively, '
-            f'or set {DESTRUCTIVE_ALLOW_ENV}=1)'
+            f'(name must contain a whole token test|tmp|throwaway|scratch|dev56 '
+            f'delimited by _ or - or name start/end, case-insensitive, or set '
+            f'{DESTRUCTIVE_ALLOW_ENV}=1)'
         )
     return None
 
@@ -120,17 +129,120 @@ def _require_destructive_mariadb() -> None:
         raise unittest.SkipTest(reason)
 
 
-def _unlock_tables_best_effort() -> None:
-    if not _dsn_configured():
-        return
+def _register_test_pool(pool: pooling.MySQLConnectionPool) -> pooling.MySQLConnectionPool:
+    _LIVE_TEST_POOLS.append(pool)
+    return pool
+
+
+def _register_test_thread(thread: threading.Thread) -> threading.Thread:
+    _LIVE_TEST_THREADS.append(thread)
+    return thread
+
+
+def _release_test_connection(conn: Any) -> None:
+    """Rollback, UNLOCK TABLES, and close on the session that holds locks."""
     try:
-        conn = _connect_direct(connect_timeout=3, read_timeout=3, write_timeout=3)
-        try:
-            conn.cursor().execute('UNLOCK TABLES')
-        finally:
-            conn.close()
+        rollback_connection_quietly(conn)
     except Exception:
         pass
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute('UNLOCK TABLES')
+        except Exception:
+            pass
+        finally:
+            cur.close()
+    except Exception:
+        pass
+    try:
+        conn.close()
+    except Exception:
+        pass
+
+
+def _dispose_connection_pool(pool: pooling.MySQLConnectionPool) -> None:
+    try:
+        _LIVE_TEST_POOLS.remove(pool)
+    except ValueError:
+        pass
+    pool_size = int(getattr(pool, 'pool_size', 3))
+    for _ in range(pool_size + 2):
+        try:
+            conn = pool.get_connection()
+        except Exception:
+            break
+        _release_test_connection(conn)
+
+
+def _dispose_all_live_test_pools() -> None:
+    while _LIVE_TEST_POOLS:
+        pool = _LIVE_TEST_POOLS.pop()
+        _dispose_connection_pool(pool)
+
+
+def _join_live_test_threads(timeout: float = 10.0) -> None:
+    for thread in list(_LIVE_TEST_THREADS):
+        if thread.is_alive():
+            thread.join(timeout=timeout)
+        _LIVE_TEST_THREADS.remove(thread)
+
+
+def _connect_for_cleanup() -> mysql.connector.MySQLConnection:
+    """Cleanup session with short lock and read waits (fails fast on leaks)."""
+    return _connect_direct(connect_timeout=3, read_timeout=8, write_timeout=8)
+
+
+def _prepare_cleanup_session(conn: mysql.connector.MySQLConnection) -> None:
+    cur = conn.cursor()
+    try:
+        cur.execute('SET SESSION lock_wait_timeout = 5')
+        cur.execute('SET SESSION innodb_lock_wait_timeout = 5')
+    finally:
+        cur.close()
+
+
+def _clear_seed_tables(conn: mysql.connector.MySQLConnection) -> None:
+    cur = conn.cursor()
+    try:
+        cur.execute('UNLOCK TABLES')
+        cur.execute('DELETE FROM clients')
+        cur.execute('DELETE FROM external_accounts')
+        cur.execute('DELETE FROM referents')
+        conn.commit()
+    finally:
+        cur.close()
+
+
+def _assert_no_mariadb_leaks_after_class(class_name: str) -> None:
+    if not _dsn_configured() or live_mariadb_skip_reason() is not None:
+        return
+    _dispose_all_live_test_pools()
+    _join_live_test_threads()
+    cfg = _cfg()
+    conn = _connect_for_cleanup()
+    try:
+        _prepare_cleanup_session(conn)
+        cur = conn.cursor()
+        try:
+            cur.execute('SELECT CONNECTION_ID()')
+            own_id = int(cur.fetchone()[0])
+            cur.execute('SHOW PROCESSLIST')
+            peers = [
+                row
+                for row in cur.fetchall()
+                if str(row[1]) == cfg['user']
+                and int(row[0]) != own_id
+                and row[4] != 'Sleep'
+            ]
+            if peers:
+                raise AssertionError(
+                    f'{class_name}: leftover MariaDB sessions for test user: {peers!r}'
+                )
+        finally:
+            cur.close()
+    finally:
+        conn.close()
 
 
 def _cfg() -> Dict[str, Any]:
@@ -172,23 +284,25 @@ def _production_pool(
     read_timeout: Optional[int] = None,
 ) -> pooling.MySQLConnectionPool:
     cfg = _cfg()
-    return pooling.MySQLConnectionPool(
-        pool_name=pool_name,
-        pool_size=pool_size,
-        pool_reset_session=True,
-        host=cfg['host'],
-        user=cfg['user'],
-        password=cfg['password'],
-        database=cfg['database'],
-        port=int(cfg['port']),
-        charset='utf8mb4',
-        collation='utf8mb4_unicode_ci',
-        autocommit=False,
-        connect_timeout=_mpd_import.DB_CONNECT_TIMEOUT_SEC,
-        read_timeout=read_timeout
-        if read_timeout is not None
-        else _mpd_import.DB_READ_TIMEOUT_SEC,
-        write_timeout=_mpd_import.DB_WRITE_TIMEOUT_SEC,
+    return _register_test_pool(
+        pooling.MySQLConnectionPool(
+            pool_name=pool_name,
+            pool_size=pool_size,
+            pool_reset_session=True,
+            host=cfg['host'],
+            user=cfg['user'],
+            password=cfg['password'],
+            database=cfg['database'],
+            port=int(cfg['port']),
+            charset='utf8mb4',
+            collation='utf8mb4_unicode_ci',
+            autocommit=False,
+            connect_timeout=_mpd_import.DB_CONNECT_TIMEOUT_SEC,
+            read_timeout=read_timeout
+            if read_timeout is not None
+            else _mpd_import.DB_READ_TIMEOUT_SEC,
+            write_timeout=_mpd_import.DB_WRITE_TIMEOUT_SEC,
+        )
     )
 
 
@@ -239,14 +353,13 @@ def _mysql_cli(sql: str) -> None:
 
 def _reset_seed_data() -> int:
     _require_destructive_mariadb()
-    _unlock_tables_best_effort()
-    conn = _connect_direct()
+    _dispose_all_live_test_pools()
+    _join_live_test_threads()
+    conn = _connect_for_cleanup()
     try:
+        _prepare_cleanup_session(conn)
+        _clear_seed_tables(conn)
         cur = conn.cursor()
-        cur.execute('DELETE FROM clients')
-        cur.execute('DELETE FROM external_accounts')
-        cur.execute('DELETE FROM referents')
-        conn.commit()
         cur.execute(
             """
             INSERT INTO referents (username, local_inbox, local_outbox, active)
@@ -314,18 +427,23 @@ class SupervisorDbMariaDbIntegrationTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
-        time.sleep(0.5)
-        _mysql_cli(
-            'UNLOCK TABLES; '
-            'DELETE FROM clients; '
-            'DELETE FROM external_accounts; '
-            'DELETE FROM referents;'
-        )
+        if live_mariadb_skip_reason() is not None:
+            return
+        conn = _connect_for_cleanup()
+        try:
+            _prepare_cleanup_session(conn)
+            _clear_seed_tables(conn)
+        finally:
+            conn.close()
+        _assert_no_mariadb_leaks_after_class(cls.__name__)
 
     def setUp(self) -> None:
         self.pool = _production_pool(
             pool_name=f'dev56_it_{id(self)}',
         )
+
+    def tearDown(self) -> None:
+        _dispose_connection_pool(self.pool)
 
     # (a) Supervisor SELECT with SET STATEMENT returns correct rows on real schema.
     def test_a_supervisor_select_returns_correct_rows(self) -> None:
@@ -575,7 +693,12 @@ class SupervisorDbMariaDbIntegrationTests(unittest.TestCase):
             finally:
                 conn.close()
 
-        t = threading.Thread(target=hold_row_lock, daemon=True)
+        t = _register_test_thread(
+            threading.Thread(target=hold_row_lock, daemon=True)
+        )
+        self.addCleanup(lambda: (holder_done.set(), t.join(timeout=10.0)))
+        self.addCleanup(lambda: (_dispose_connection_pool(prod_pool),))
+        self.addCleanup(lambda: (_dispose_connection_pool(fast_read),))
         t.start()
         self.assertTrue(holder_ready.wait(timeout=5.0))
         waiter = fast_read.get_connection()
@@ -638,16 +761,21 @@ class ImapPollerMariaDbIntegrationTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
-        time.sleep(0.5)
-        _mysql_cli(
-            'UNLOCK TABLES; '
-            'DELETE FROM clients; '
-            'DELETE FROM external_accounts; '
-            'DELETE FROM referents;'
-        )
+        if live_mariadb_skip_reason() is not None:
+            return
+        conn = _connect_for_cleanup()
+        try:
+            _prepare_cleanup_session(conn)
+            _clear_seed_tables(conn)
+        finally:
+            conn.close()
+        _assert_no_mariadb_leaks_after_class(cls.__name__)
 
     def setUp(self) -> None:
         self.pool = _production_pool(pool_name=f'dev56_poller_{id(self)}')
+
+    def tearDown(self) -> None:
+        _dispose_connection_pool(self.pool)
 
     def test_g_poller_referent_load_capped_under_metadata_lock(self) -> None:
         mpd = _load_mpd()
@@ -659,7 +787,6 @@ class ImapPollerMariaDbIntegrationTests(unittest.TestCase):
         cap = SUPERVISOR_MAX_STATEMENT_TIME_SEC
         poller = mpd.ImapPoller(queue.Queue(), _PoolDb(self.pool), stop, daemon_ref=daemon)
         conn_lock = _connect_direct()
-        conn_wait = _connect_direct()
         try:
             conn_lock.cursor().execute('LOCK TABLES referents WRITE')
             t0 = time.monotonic()
@@ -670,10 +797,8 @@ class ImapPollerMariaDbIntegrationTests(unittest.TestCase):
             self.assertEqual(refs, [])
             self.assertLess(elapsed, cap + _TOLERANCE_SLOW_SEC)
             self.assertGreater(elapsed, cap - 1.0)
-            conn_lock.cursor().execute('UNLOCK TABLES')
         finally:
-            conn_lock.close()
-            conn_wait.close()
+            _release_test_connection(conn_lock)
         print(
             f'MEASURED g_cap={self.measured["g_cap_sec"]} '
             f'elapsed={self.measured["g_elapsed_sec"]}'
@@ -702,10 +827,10 @@ class ImapPollerMariaDbIntegrationTests(unittest.TestCase):
         conn_lock = _connect_direct()
         holder_ready = threading.Event()
         try:
-            cur = conn_lock.cursor()
-            cur.execute('LOCK TABLES referents WRITE')
+            conn_lock.cursor().execute('LOCK TABLES referents WRITE')
             holder_ready.set()
             poller.start()
+            self.addCleanup(lambda: (stop.set(), poller.join(timeout=25.0)))
             self.assertTrue(holder_ready.wait(timeout=3.0))
             time.sleep(0.2)
             now = time.monotonic()
@@ -724,9 +849,8 @@ class ImapPollerMariaDbIntegrationTests(unittest.TestCase):
                 SUPERVISOR_MAX_STATEMENT_TIME_SEC + _TOLERANCE_SLOW_SEC + 2.0,
             )
             self.assertGreater(elapsed, 0.2)
-            cur.execute('UNLOCK TABLES')
         finally:
-            conn_lock.close()
+            _release_test_connection(conn_lock)
         print(
             f'MEASURED h_cap={self.measured["h_cap_sec"]} '
             f'join_elapsed={self.measured["h_join_elapsed_sec"]}'
@@ -791,14 +915,13 @@ class ImapPollerMariaDbIntegrationTests(unittest.TestCase):
 def _seed_referent_with_relationship() -> tuple:
     """Returns (referent_id, relationship_id)."""
     _require_destructive_mariadb()
-    _unlock_tables_best_effort()
-    conn = _connect_direct()
+    _dispose_all_live_test_pools()
+    _join_live_test_threads()
+    conn = _connect_for_cleanup()
     try:
+        _prepare_cleanup_session(conn)
+        _clear_seed_tables(conn)
         cur = conn.cursor()
-        cur.execute('DELETE FROM clients')
-        cur.execute('DELETE FROM external_accounts')
-        cur.execute('DELETE FROM referents')
-        conn.commit()
         cur.execute(
             """
             INSERT INTO referents (username, local_inbox, local_outbox, active)
@@ -887,21 +1010,32 @@ class SupervisorSyncMariaDbIntegrationTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
-        _mysql_cli(
-            'UNLOCK TABLES; '
-            'DELETE FROM clients; '
-            'DELETE FROM external_accounts; '
-            'DELETE FROM referents;'
-        )
+        if live_mariadb_skip_reason() is not None:
+            return
+        conn = _connect_for_cleanup()
+        try:
+            _prepare_cleanup_session(conn)
+            _clear_seed_tables(conn)
+        finally:
+            conn.close()
+        _assert_no_mariadb_leaks_after_class(cls.__name__)
 
     def setUp(self) -> None:
         self.pool = _production_pool(pool_name=f'dev56_sync_{id(self)}')
         self.mpd = _load_mpd()
 
+    def tearDown(self) -> None:
+        _dispose_connection_pool(self.pool)
+
     def test_j_locked_referent_sync_keeps_registry(self) -> None:
         expect_legacy_teardown = (
             os.environ.get('DEV56_J_EXPECT_LEGACY_TEARDOWN', '').strip() == '1'
         )
+        if expect_legacy_teardown:
+            self.fail(
+                'DEV56_J_EXPECT_LEGACY_TEARDOWN=1 is only for pre-fix code (868c625) '
+                'to prove the defect; never set in CI or on fixed code'
+            )
 
         daemon, removed_refs, removed_rels = _sync_daemon_stub(
             self.mpd, self.pool, self.ref_id, self.rel_id
@@ -912,20 +1046,9 @@ class SupervisorSyncMariaDbIntegrationTests(unittest.TestCase):
             t0 = time.monotonic()
             self.mpd.ProxyDaemon._sync_database_state(daemon)
             elapsed = time.monotonic() - t0
-            conn_lock.cursor().execute('UNLOCK TABLES')
         finally:
-            conn_lock.close()
+            _release_test_connection(conn_lock)
         self.measured['j_elapsed_sec'] = f'{elapsed:.3f}'
-        if expect_legacy_teardown:
-            self.assertIn(
-                self.ref_id,
-                removed_refs,
-                'pre-fix: empty failed load must unschedule registered referent',
-            )
-            print(
-                f'MEASURED j_legacy elapsed={elapsed:.3f}s removed_refs={removed_refs}'
-            )
-            return
         self.assertIn(self.ref_id, daemon._watch_registered_referent_ids)
         self.assertIn(self.rel_id, daemon._watched_relationship_ids)
         self.assertEqual(removed_refs, [])
