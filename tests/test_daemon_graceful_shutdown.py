@@ -1092,6 +1092,34 @@ class SupervisorSyncQueryFailedTests(unittest.TestCase):
         daemon._sync_relationship_watches()
         daemon._unschedule_watchdog_for_relationship.assert_not_called()
 
+    def test_shutdown_signal_mid_relationship_sync_returns_no_unschedule(
+        self,
+    ) -> None:
+        """Mid-loop shutdown without _stop_event: return must not reconcile removals."""
+        daemon = self._daemon_with_registry(set(), {10}, {10: 1})
+        self.assertFalse(daemon._stop_event.is_set())
+        daemon._load_referents = MagicMock(
+            return_value=[{'id': 1, 'username': 'a'}, {'id': 2, 'username': 'b'}]
+        )
+
+        def list_targets(ref_id, max_statement_time=None):
+            if ref_id == 1:
+                targets = [
+                    {
+                        'relationship': {'relationship_id': 10},
+                        'local_client_maildir': '/m',
+                    }
+                ]
+                daemon._shutdown_signaled_mono = time.monotonic()
+                return targets
+            raise AssertionError('must return before listing referent 2')
+
+        daemon._mail_handler._relationship_lookup.list_watch_targets_for_referent = (
+            list_targets
+        )
+        daemon._sync_relationship_watches()
+        daemon._unschedule_watchdog_for_relationship.assert_not_called()
+
     def test_mixed_failure_and_genuine_relationship_removal(self) -> None:
         daemon = self._daemon_with_registry(
             {1, 2}, {10, 20, 21}, {10: 1, 20: 2, 21: 2}
@@ -1126,6 +1154,65 @@ class SupervisorSyncQueryFailedTests(unittest.TestCase):
         daemon._sync_database_state()
         daemon._unschedule_watches_for_referent.assert_called_once_with(5)
         self.assertNotIn(5, daemon._watch_registered_referent_ids)
+
+
+class ProxyDaemonStartQueryFailedTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mpd = _load_daemon()
+        from supervisor_db import SupervisorQueryFailed
+
+        cls.SupervisorQueryFailed = SupervisorQueryFailed
+
+    def test_start_deferred_then_sync_registers(self) -> None:
+        daemon = self.mpd.ProxyDaemon.__new__(self.mpd.ProxyDaemon)
+        daemon._stop_event = threading.Event()
+        daemon._stop_event.set()
+        daemon._shutdown_signaled_mono = None
+        daemon._shutdown_deadline_mono = None
+        daemon._watch_registered_referent_ids = set()
+        daemon._watched_relationship_ids = set()
+        daemon._relationship_id_to_watch_path = {}
+        daemon._watch_path_relationship_ids = {}
+        daemon._relationship_observer_paths = set()
+        daemon._observer_started = False
+        daemon._observer = MagicMock()
+        daemon._imap_pool = MagicMock()
+        daemon._smtp_pool = MagicMock()
+        daemon._imap_poller = MagicMock()
+        daemon._past_shutdown_deadline = MagicMock(return_value=False)
+        load_calls = {'n': 0}
+
+        def load_refs():
+            load_calls['n'] += 1
+            if load_calls['n'] == 1:
+                raise self.SupervisorQueryFailed('startup cap')
+            return [{'id': 3, 'username': 'three'}]
+
+        daemon._load_referents = load_refs
+        daemon._register_watches_for_referent = MagicMock(
+            side_effect=lambda ref: daemon._watch_registered_referent_ids.add(
+                int(ref['id'])
+            )
+        )
+        daemon._sync_relationship_watches = MagicMock()
+
+        with self.assertLogs('mail-proxy', level='WARNING') as logs:
+            daemon.start()
+        self.assertTrue(
+            any('watches deferred' in message for message in logs.output),
+            logs.output,
+        )
+        self.assertFalse(
+            any('No active referents found in database.' in m for m in logs.output),
+            logs.output,
+        )
+        daemon._register_watches_for_referent.assert_not_called()
+
+        daemon._stop_event = threading.Event()
+        daemon._sync_database_state()
+        daemon._register_watches_for_referent.assert_called()
+        self.assertIn(3, daemon._watch_registered_referent_ids)
 
 
 class SupervisorLoopDeadlineTests(unittest.TestCase):
