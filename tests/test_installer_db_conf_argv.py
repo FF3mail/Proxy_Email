@@ -475,14 +475,14 @@ def _run_write_db_config(
         "DB_CONF": str(db_conf),
         "GROUP_CRYPTO": "mail-proxy-crypto-shim",
         "CONFIG_DIR": str(scratch),
-        "PARAM_DB_PASS": password,
+        "SHIM_DB_PASS": password,
     }
     script = textwrap.dedent(
         f"""
         set +o histexpand
         set -euo pipefail
         cd "{ROOT}"
-        _SHIM_DB_PASS="${{PARAM_DB_PASS:?}}"
+        _SHIM_DB_PASS="${{SHIM_DB_PASS:?}}"
         source "./delta-transit-install.sh"
         PARAM_DB_PASS="$_SHIM_DB_PASS"
         DB_CONF="{db_conf}"
