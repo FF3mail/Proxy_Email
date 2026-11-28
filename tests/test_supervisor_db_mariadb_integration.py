@@ -8,8 +8,6 @@ or ``-``, case-insensitive): ``test``, ``tmp``, ``throwaway``, ``scratch``, or
 ``dev56``; or set DELTA_TEST_MARIADB_ALLOW_DESTRUCTIVE=1. Tests DELETE rows and
 must never run against a production database name.
 
-DEV56_J_EXPECT_LEGACY_TEARDOWN: set to ``1`` only to run test j against pre-fix
-code (868c625) to prove the defect; never set in CI or on fixed code.
 """
 
 from __future__ import annotations
@@ -161,7 +159,8 @@ def _release_test_connection(conn: Any) -> None:
         pass
 
 
-def _dispose_connection_pool(pool: pooling.MySQLConnectionPool) -> None:
+def _release_pool_sessions(pool: pooling.MySQLConnectionPool) -> None:
+    """Drain pooled sessions: rollback/unlock idle connections; do not close the pool."""
     try:
         _LIVE_TEST_POOLS.remove(pool)
     except ValueError:
@@ -178,7 +177,7 @@ def _dispose_connection_pool(pool: pooling.MySQLConnectionPool) -> None:
 def _dispose_all_live_test_pools() -> None:
     while _LIVE_TEST_POOLS:
         pool = _LIVE_TEST_POOLS.pop()
-        _dispose_connection_pool(pool)
+        _release_pool_sessions(pool)
 
 
 def _join_live_test_threads(timeout: float = 10.0) -> None:
@@ -228,6 +227,7 @@ def _assert_no_mariadb_leaks_after_class(class_name: str) -> None:
             cur.execute('SELECT CONNECTION_ID()')
             own_id = int(cur.fetchone()[0])
             cur.execute('SHOW PROCESSLIST')
+            # Detects leftover ACTIVE (non-Sleep) sessions still running SQL; idle Sleep holders are not visible here.
             peers = [
                 row
                 for row in cur.fetchall()
@@ -237,8 +237,17 @@ def _assert_no_mariadb_leaks_after_class(class_name: str) -> None:
             ]
             if peers:
                 raise AssertionError(
-                    f'{class_name}: leftover MariaDB sessions for test user: {peers!r}'
+                    f'{class_name}: leftover active MariaDB sessions for test user: {peers!r}'
                 )
+            cur.execute('SET SESSION lock_wait_timeout = 2')
+            cur.execute(
+                'LOCK TABLES referents WRITE, clients WRITE, external_accounts WRITE'
+            )
+            cur.execute('UNLOCK TABLES')
+        except Exception as exc:
+            raise AssertionError(
+                f'{class_name}: MariaDB lock probe failed (possible idle LOCK TABLES leak): {exc!r}'
+            ) from exc
         finally:
             cur.close()
     finally:
@@ -443,7 +452,7 @@ class SupervisorDbMariaDbIntegrationTests(unittest.TestCase):
         )
 
     def tearDown(self) -> None:
-        _dispose_connection_pool(self.pool)
+        _release_pool_sessions(self.pool)
 
     # (a) Supervisor SELECT with SET STATEMENT returns correct rows on real schema.
     def test_a_supervisor_select_returns_correct_rows(self) -> None:
@@ -697,8 +706,8 @@ class SupervisorDbMariaDbIntegrationTests(unittest.TestCase):
             threading.Thread(target=hold_row_lock, daemon=True)
         )
         self.addCleanup(lambda: (holder_done.set(), t.join(timeout=10.0)))
-        self.addCleanup(lambda: (_dispose_connection_pool(prod_pool),))
-        self.addCleanup(lambda: (_dispose_connection_pool(fast_read),))
+        self.addCleanup(lambda: (_release_pool_sessions(prod_pool),))
+        self.addCleanup(lambda: (_release_pool_sessions(fast_read),))
         t.start()
         self.assertTrue(holder_ready.wait(timeout=5.0))
         waiter = fast_read.get_connection()
@@ -775,7 +784,7 @@ class ImapPollerMariaDbIntegrationTests(unittest.TestCase):
         self.pool = _production_pool(pool_name=f'dev56_poller_{id(self)}')
 
     def tearDown(self) -> None:
-        _dispose_connection_pool(self.pool)
+        _release_pool_sessions(self.pool)
 
     def test_g_poller_referent_load_capped_under_metadata_lock(self) -> None:
         mpd = _load_mpd()
@@ -1025,18 +1034,9 @@ class SupervisorSyncMariaDbIntegrationTests(unittest.TestCase):
         self.mpd = _load_mpd()
 
     def tearDown(self) -> None:
-        _dispose_connection_pool(self.pool)
+        _release_pool_sessions(self.pool)
 
     def test_j_locked_referent_sync_keeps_registry(self) -> None:
-        expect_legacy_teardown = (
-            os.environ.get('DEV56_J_EXPECT_LEGACY_TEARDOWN', '').strip() == '1'
-        )
-        if expect_legacy_teardown:
-            self.fail(
-                'DEV56_J_EXPECT_LEGACY_TEARDOWN=1 is only for pre-fix code (868c625) '
-                'to prove the defect; never set in CI or on fixed code'
-            )
-
         daemon, removed_refs, removed_rels = _sync_daemon_stub(
             self.mpd, self.pool, self.ref_id, self.rel_id
         )

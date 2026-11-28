@@ -1096,7 +1096,7 @@ class SupervisorSyncQueryFailedTests(unittest.TestCase):
         self,
     ) -> None:
         """Mid-loop shutdown without _stop_event: return must not reconcile removals."""
-        daemon = self._daemon_with_registry(set(), {10}, {10: 1})
+        daemon = self._daemon_with_registry({1, 2}, {10, 20}, {10: 1, 20: 2})
         self.assertFalse(daemon._stop_event.is_set())
         daemon._load_referents = MagicMock(
             return_value=[{'id': 1, 'username': 'a'}, {'id': 2, 'username': 'b'}]
@@ -1112,7 +1112,7 @@ class SupervisorSyncQueryFailedTests(unittest.TestCase):
                 ]
                 daemon._shutdown_signaled_mono = time.monotonic()
                 return targets
-            raise AssertionError('must return before listing referent 2')
+            raise AssertionError('should not list ref 2 after shutdown signal')
 
         daemon._mail_handler._relationship_lookup.list_watch_targets_for_referent = (
             list_targets
