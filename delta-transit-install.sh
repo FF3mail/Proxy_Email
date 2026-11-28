@@ -1293,12 +1293,91 @@ validate_db_connectivity() {
         >/dev/null
 }
 
+# Ciphertext columns used by Cryptor (schema.sql / daemon / panel).
+# Count non-NULL AND non-empty values only. Ran solely when crypto.key is absent.
+count_encrypted_ciphertext_rows() {
+    mysql_mail_proxy_client -N -B <<'SQL'
+SELECT
+  (SELECT COUNT(*) FROM external_accounts WHERE password_enc IS NOT NULL AND password_enc <> ''),
+  (SELECT COUNT(*) FROM external_accounts WHERE client_secret_enc IS NOT NULL AND client_secret_enc <> ''),
+  (SELECT COUNT(*) FROM oauth_tokens WHERE access_token_enc IS NOT NULL AND access_token_enc <> ''),
+  (SELECT COUNT(*) FROM oauth_tokens WHERE refresh_token_enc IS NOT NULL AND refresh_token_enc <> '');
+SQL
+}
+
+warn_crypto_key_replace_ciphertext() {
+    local n_password="$1"
+    local n_client_secret="$2"
+    local n_access="$3"
+    local n_refresh="$4"
+    log_warn "crypto.key is missing, but the database still holds encrypted values"
+    cat >&2 <<EOF
+  external_accounts.password_enc: ${n_password}
+  external_accounts.client_secret_enc: ${n_client_secret}
+  oauth_tokens.access_token_enc: ${n_access}
+  oauth_tokens.refresh_token_enc: ${n_refresh}
+
+A new key would make those secrets unreadable (SEC-5). Stored external-account
+passwords and OAuth tokens would have to be re-entered.
+
+To restore the previous key: copy the backup to ${CRYPTO_KEY}
+(mode 0640, owner root:${GROUP_CRYPTO}) and re-run the installer.
+Do not mint a replacement unless you intend to discard the existing ciphertext.
+EOF
+}
+
+ask_crypto_key_replace_confirmation() {
+    local word=""
+    local prompt="Type REPLACE-KEY to create a new key (anything else aborts without creating a key): "
+    printf '%s' "$prompt" >&2
+    if ! IFS= read -r word
+    then
+        word=""
+    fi
+    word="${word%$'\r'}"
+    if [[ "$word" != "REPLACE-KEY" ]]
+    then
+        fatal "Confirmation word not accepted; crypto.key was not created"
+    fi
+}
+
 generate_crypto_key() {
     if [[ -f "$CRYPTO_KEY" ]]
     then
         chmod 0640 "$CRYPTO_KEY"
         chown root:"$GROUP_CRYPTO" "$CRYPTO_KEY"
         return 0
+    fi
+
+    local row n_password n_client_secret n_access n_refresh extra total
+    if ! row="$(count_encrypted_ciphertext_rows)"
+    then
+        fatal "Cannot check encrypted values in the database; refusing to create crypto.key"
+    fi
+    extra=""
+    n_password=""
+    n_client_secret=""
+    n_access=""
+    n_refresh=""
+    read -r n_password n_client_secret n_access n_refresh extra <<< "${row}" || true
+    if [[ -n "${extra}" ]] \
+        || [[ ! "${n_password}" =~ ^[0-9]+$ ]] \
+        || [[ ! "${n_client_secret}" =~ ^[0-9]+$ ]] \
+        || [[ ! "${n_access}" =~ ^[0-9]+$ ]] \
+        || [[ ! "${n_refresh}" =~ ^[0-9]+$ ]]
+    then
+        fatal "Cannot check encrypted values in the database; refusing to create crypto.key"
+    fi
+    total=$((n_password + n_client_secret + n_access + n_refresh))
+    if [[ "$total" -gt 0 ]]
+    then
+        warn_crypto_key_replace_ciphertext \
+            "$n_password" "$n_client_secret" "$n_access" "$n_refresh"
+        if ! installer_has_tty
+        then
+            fatal "Non-interactive run: refusing to create crypto.key while encrypted values exist. Restore the old key from backup and re-run."
+        fi
+        ask_crypto_key_replace_confirmation
     fi
 
     local tmp_key
