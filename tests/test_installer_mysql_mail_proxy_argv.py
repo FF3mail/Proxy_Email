@@ -317,7 +317,6 @@ class InstallerMysqlMailProxyShimTests(unittest.TestCase):
                 **os.environ,
                 "PATH": f"{tmp_path}:{os.environ.get('PATH', '')}",
                 "DB_CONF": str(db_conf),
-                "PARAM_DB_PASS": param_pass,
             }
             script = textwrap.dedent(
                 f"""

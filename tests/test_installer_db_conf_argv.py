@@ -468,6 +468,7 @@ def _run_write_db_config(
     db_conf = scratch / "db.conf"
     _write_python3_shim(tmp_path, argv_log)
     _write_env_logging_shims(tmp_path, env_log)
+    password_literal = shlex.quote(password)
 
     env = {
         **os.environ,
@@ -475,16 +476,14 @@ def _run_write_db_config(
         "DB_CONF": str(db_conf),
         "GROUP_CRYPTO": "mail-proxy-crypto-shim",
         "CONFIG_DIR": str(scratch),
-        "PARAM_DB_PASS": password,
     }
     script = textwrap.dedent(
         f"""
         set +o histexpand
         set -euo pipefail
         cd "{ROOT}"
-        _SHIM_DB_PASS="${{PARAM_DB_PASS:?}}"
         source "./delta-transit-install.sh"
-        PARAM_DB_PASS="$_SHIM_DB_PASS"
+        PARAM_DB_PASS={password_literal}
         DB_CONF="{db_conf}"
         CONFIG_DIR="{scratch}"
         GROUP_CRYPTO="mail-proxy-crypto-shim"
