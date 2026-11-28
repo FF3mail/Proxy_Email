@@ -262,6 +262,7 @@ Refusing to harden /var/vmail until ownership is vmail:vmail (found root:root)
 
 | Компонент | Поведение |
 |-----------|-----------|
+| Учётная запись `mail_proxy` и `db.conf` | Если оба уже существуют, пароль и файл `db.conf` остаются без изменений. `PARAM_DB_PASS` в этом состоянии запрещён и останавливает установку. Если существует только учётная запись или только файл, установщик останавливается до изменений и сообщает, что нужно восстановить отсутствующую часть из резервной копии либо удалить оставшуюся часть для чистой установки. |
 | `schema.sql` | **Не импортируется**, если в БД уже есть таблицы (`schema_already_installed`) |
 | `panel_admins` | `CREATE TABLE IF NOT EXISTS` от учётной записи приложения в фазе Database |
 | `panel_login_attempts` (DAT-18 / SEC-10) | Файл `migrations/007_panel_login_attempts.sql` применяется **от root MariaDB** в фазе Database к **`DB_NAME`** (idempotent, только `CREATE TABLE IF NOT EXISTS`; в SQL нет `USE …`) |

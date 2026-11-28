@@ -139,7 +139,8 @@ declare -A PHASE_STATUS
 _CLEANUP_DONE=0
 
 MYSQL_ROOT_PASSWORD=""
-PARAM_DB_PASS=""
+PARAM_DB_PASS="${PARAM_DB_PASS:-}"
+export -n PARAM_DB_PASS
 PARAM_APP_URL=""
 PARAM_PIP_MIRROR=""
 PANEL_MASTER_USERNAME=""
@@ -1048,6 +1049,7 @@ phase_packages() {
 
 DB_NAME="mail_proxy"
 DB_USER="mail_proxy"
+DB_INSTALL_STATE=""
 
 escape_sql_string() {
     printf "%s" "$1" | sed "s/'/''/g"
@@ -1073,6 +1075,62 @@ generate_db_password() {
         return 0
     fi
     PARAM_DB_PASS="$(generate_password)"
+}
+
+database_user_exists() {
+    local db_user_sql result
+    db_user_sql="$(escape_sql_string "$DB_USER")"
+    if ! result="$(mysql_root_client --batch --skip-column-names -e "
+        SELECT EXISTS(
+            SELECT 1
+            FROM mysql.user
+            WHERE User = '${db_user_sql}' AND Host = 'localhost'
+        );
+    ")"
+    then
+        fatal "Cannot determine whether database account ${DB_USER}@localhost exists"
+    fi
+    case "$result" in
+        0) return 1 ;;
+        1) return 0 ;;
+        *) fatal "Unexpected result while checking database account ${DB_USER}@localhost" ;;
+    esac
+}
+
+determine_database_install_state() {
+    local user_exists="no"
+    local conf_exists="no"
+    if database_user_exists
+    then
+        user_exists="yes"
+    fi
+    if [[ -f "$DB_CONF" ]]
+    then
+        conf_exists="yes"
+    fi
+
+    if [[ "$user_exists" == "yes" && "$conf_exists" == "yes" ]]
+    then
+        if [[ -n "$PARAM_DB_PASS" ]]
+        then
+            fatal "PARAM_DB_PASS cannot be used when ${DB_USER}@localhost and ${DB_CONF} already exist; unset it and re-run"
+        fi
+        DB_INSTALL_STATE="existing"
+        log_info "Existing database account and db.conf detected; preserving both unchanged"
+        return 0
+    fi
+
+    if [[ "$user_exists" == "no" && "$conf_exists" == "no" ]]
+    then
+        DB_INSTALL_STATE="fresh"
+        return 0
+    fi
+
+    if [[ "$user_exists" == "yes" ]]
+    then
+        fatal "Inconsistent database credentials: ${DB_USER}@localhost exists but ${DB_CONF} is missing. Restore db.conf from backup or remove the database account, then re-run."
+    fi
+    fatal "Inconsistent database credentials: ${DB_CONF} exists but ${DB_USER}@localhost is missing. Restore the database account or remove db.conf, then re-run."
 }
 
 create_database() {
@@ -1434,11 +1492,18 @@ phase_database() {
     log_info "Phase: Database"
 
     ensure_mariadb_running
-    generate_db_password
-    create_database
-    create_database_user
+    determine_database_install_state
+    if [[ "$DB_INSTALL_STATE" == "fresh" ]]
+    then
+        generate_db_password
+        create_database
+        create_database_user
+    fi
     import_schema
-    write_db_config
+    if [[ "$DB_INSTALL_STATE" == "fresh" ]]
+    then
+        write_db_config
+    fi
     migrate_panel_auth
     generate_crypto_key
     write_install_secrets
