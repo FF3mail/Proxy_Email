@@ -14,6 +14,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 INSTALLER = ROOT / "delta-transit-install.sh"
+EXISTING_PASSWORD = "keep-this-byte-identical"
+VALID_DB_CONF = f"[db]\ndb_pass = {EXISTING_PASSWORD}\n".encode()
 
 
 def _combined(proc: subprocess.CompletedProcess[str]) -> str:
@@ -27,13 +29,13 @@ def _run_phase(
     conf_exists: bool,
     supplied_password: str = "",
     query_fails: bool = False,
+    conf_content: bytes = VALID_DB_CONF,
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
     config_dir = tmp / "config"
     config_dir.mkdir()
     db_conf = config_dir / "db.conf"
-    original = b"[db]\ndb_pass = keep-this-byte-identical\n"
     if conf_exists:
-        db_conf.write_bytes(original)
+        db_conf.write_bytes(conf_content)
     events = tmp / "events"
     existence_body = (
         "fatal 'simulated database-account lookup failure'"
@@ -61,13 +63,13 @@ def _run_phase(
         }}
         create_database() {{ echo create_database >> "{events}"; }}
         create_database_user() {{ echo create_database_user >> "{events}"; }}
-        import_schema() {{ echo import_schema >> "{events}"; }}
+        import_schema() {{ echo "import_schema:$(resolve_db_pass)" >> "{events}"; }}
         write_db_config() {{
             echo write_db_config >> "{events}"
             printf '%s\\n' "$PARAM_DB_PASS" > "$DB_CONF"
         }}
-        migrate_panel_auth() {{ echo migrate_panel_auth >> "{events}"; }}
-        generate_crypto_key() {{ echo generate_crypto_key >> "{events}"; }}
+        migrate_panel_auth() {{ echo "migrate_panel_auth:$(resolve_db_pass)" >> "{events}"; }}
+        generate_crypto_key() {{ echo "generate_crypto_key:$(resolve_db_pass)" >> "{events}"; }}
         write_install_secrets() {{ echo write_install_secrets >> "{events}"; }}
         validate_db_connectivity() {{ echo validate_db_connectivity >> "{events}"; }}
         validate_change_me() {{ echo validate_change_me >> "{events}"; }}
@@ -77,6 +79,7 @@ def _run_phase(
         phase_database
         printf 'STATE=%s\\n' "$DB_INSTALL_STATE"
         printf 'PASSWORD=%s\\n' "$PARAM_DB_PASS"
+        printf 'RESOLVED_PASSWORD=%s\\n' "$(resolve_db_pass)"
         """
     )
     proc = subprocess.run(
@@ -99,7 +102,7 @@ class InstallerDbPasswordRerunBehaviorTests(unittest.TestCase):
             self.assertIn("STATE=existing", proc.stdout)
             self.assertEqual(
                 db_conf.read_bytes(),
-                b"[db]\ndb_pass = keep-this-byte-identical\n",
+                VALID_DB_CONF,
             )
             called = events.read_text(encoding="utf-8")
             self.assertNotIn("generate_db_password", called)
@@ -119,7 +122,7 @@ class InstallerDbPasswordRerunBehaviorTests(unittest.TestCase):
             self.assertIn("PARAM_DB_PASS cannot be used", _combined(proc))
             self.assertEqual(
                 db_conf.read_bytes(),
-                b"[db]\ndb_pass = keep-this-byte-identical\n",
+                VALID_DB_CONF,
             )
             self.assertFalse(events.exists())
 
@@ -144,7 +147,7 @@ class InstallerDbPasswordRerunBehaviorTests(unittest.TestCase):
             self.assertIn("is missing", _combined(proc))
             self.assertEqual(
                 db_conf.read_bytes(),
-                b"[db]\ndb_pass = keep-this-byte-identical\n",
+                VALID_DB_CONF,
             )
             self.assertFalse(events.exists())
 
@@ -190,7 +193,7 @@ class InstallerDbPasswordRerunBehaviorTests(unittest.TestCase):
                 "generate_db_password", events.read_text(encoding="utf-8")
             )
 
-    def test_case_7_existing_path_keeps_later_noncredential_work(self) -> None:
+    def test_case_7_existing_path_uses_old_password_for_later_work(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             proc, _, events = _run_phase(
                 Path(raw), user_exists=True, conf_exists=True
@@ -201,11 +204,16 @@ class InstallerDbPasswordRerunBehaviorTests(unittest.TestCase):
                 "import_schema",
                 "migrate_panel_auth",
                 "generate_crypto_key",
+            ):
+                self.assertIn(f"{name}:{EXISTING_PASSWORD}", called)
+            for name in (
                 "write_install_secrets",
                 "validate_db_connectivity",
                 "validate_change_me",
             ):
                 self.assertIn(name, called)
+            self.assertIn("PASSWORD=\n", proc.stdout)
+            self.assertIn(f"RESOLVED_PASSWORD={EXISTING_PASSWORD}", proc.stdout)
 
     def test_case_8_account_lookup_failure_is_fatal_before_side_effects(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -219,8 +227,50 @@ class InstallerDbPasswordRerunBehaviorTests(unittest.TestCase):
             self.assertIn("simulated database-account lookup failure", _combined(proc))
             self.assertEqual(
                 db_conf.read_bytes(),
-                b"[db]\ndb_pass = keep-this-byte-identical\n",
+                VALID_DB_CONF,
             )
+            self.assertFalse(events.exists())
+
+    def test_case_9_existing_user_conf_missing_password_is_fatal(self) -> None:
+        content = b"[db]\ndb_user = mail_proxy\n"
+        with tempfile.TemporaryDirectory() as raw:
+            proc, db_conf, events = _run_phase(
+                Path(raw),
+                user_exists=True,
+                conf_exists=True,
+                conf_content=content,
+            )
+            self.assertEqual(proc.returncode, 1, _combined(proc))
+            self.assertIn("cannot be parsed or has no db.db_pass", _combined(proc))
+            self.assertEqual(db_conf.read_bytes(), content)
+            self.assertFalse(events.exists())
+
+    def test_case_10_existing_user_conf_empty_password_is_fatal(self) -> None:
+        content = b"[db]\ndb_pass =\n"
+        with tempfile.TemporaryDirectory() as raw:
+            proc, db_conf, events = _run_phase(
+                Path(raw),
+                user_exists=True,
+                conf_exists=True,
+                conf_content=content,
+            )
+            self.assertEqual(proc.returncode, 1, _combined(proc))
+            self.assertIn("has an empty db.db_pass", _combined(proc))
+            self.assertEqual(db_conf.read_bytes(), content)
+            self.assertFalse(events.exists())
+
+    def test_case_11_existing_user_unparseable_conf_is_fatal(self) -> None:
+        content = b"[db\nnot valid ini\n"
+        with tempfile.TemporaryDirectory() as raw:
+            proc, db_conf, events = _run_phase(
+                Path(raw),
+                user_exists=True,
+                conf_exists=True,
+                conf_content=content,
+            )
+            self.assertEqual(proc.returncode, 1, _combined(proc))
+            self.assertIn("cannot be parsed or has no db.db_pass", _combined(proc))
+            self.assertEqual(db_conf.read_bytes(), content)
             self.assertFalse(events.exists())
 
 
@@ -345,11 +395,14 @@ class InstallerDbPasswordRerunTempMariaDbTests(unittest.TestCase):
                         "--no-defaults",
                         f"--socket={socket}",
                         "-uroot",
-                        "-e",
-                        "CREATE USER 'issue194_temp'@'localhost' IDENTIFIED BY 'temp-only';",
                     ],
+                    input=(
+                        "CREATE USER 'issue194_temp'@'localhost' "
+                        "IDENTIFIED BY 'temp-only';\n"
+                    ),
                     check=True,
                     capture_output=True,
+                    text=True,
                 )
                 after = subprocess.run(
                     ["bash", "-c", query_script],
@@ -359,6 +412,38 @@ class InstallerDbPasswordRerunTempMariaDbTests(unittest.TestCase):
                 )
                 self.assertEqual(after.returncode, 0, _combined(after))
                 self.assertEqual(after.stdout.strip(), "PRESENT")
+
+                db_conf = tmp / "db.conf"
+                db_conf.write_text(
+                    "[db]\ndb_pass = temp-only\n",
+                    encoding="utf-8",
+                )
+                state_script = query_script.replace(
+                    "if database_user_exists; then echo PRESENT; else echo ABSENT; fi",
+                    textwrap.dedent(
+                        f"""
+                        DB_CONF="{db_conf}"
+                        PARAM_DB_PASS=""
+                        log_info() {{ :; }}
+                        determine_database_install_state
+                        [[ "$DB_INSTALL_STATE" == "existing" ]]
+                        [[ "$(resolve_db_pass)" == "temp-only" ]]
+                        [[ -z "$PARAM_DB_PASS" ]]
+                        echo "STATE=existing RESOLVED_MATCH=yes PARAM_INPUT=empty"
+                        """
+                    ).strip(),
+                )
+                state = subprocess.run(
+                    ["bash", "-c", state_script],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(state.returncode, 0, _combined(state))
+                self.assertEqual(
+                    state.stdout.strip(),
+                    "STATE=existing RESOLVED_MATCH=yes PARAM_INPUT=empty",
+                )
             finally:
                 subprocess.run(
                     [

@@ -1050,6 +1050,7 @@ phase_packages() {
 DB_NAME="mail_proxy"
 DB_USER="mail_proxy"
 DB_INSTALL_STATE=""
+DB_EXISTING_PASS=""
 
 escape_sql_string() {
     printf "%s" "$1" | sed "s/'/''/g"
@@ -1114,6 +1115,14 @@ determine_database_install_state() {
         if [[ -n "$PARAM_DB_PASS" ]]
         then
             fatal "PARAM_DB_PASS cannot be used when ${DB_USER}@localhost and ${DB_CONF} already exist; unset it and re-run"
+        fi
+        if ! DB_EXISTING_PASS="$(read_db_pass_from_conf 2>/dev/null)"
+        then
+            fatal "Inconsistent database credentials: ${DB_CONF} cannot be parsed or has no db.db_pass. Restore a valid db.conf from backup, then re-run."
+        fi
+        if [[ -z "$DB_EXISTING_PASS" ]]
+        then
+            fatal "Inconsistent database credentials: ${DB_CONF} has an empty db.db_pass. Restore a valid db.conf from backup, then re-run."
         fi
         DB_INSTALL_STATE="existing"
         log_info "Existing database account and db.conf detected; preserving both unchanged"
@@ -1313,6 +1322,11 @@ resolve_db_pass() {
     if [[ -n "${PARAM_DB_PASS}" ]]
     then
         printf '%s\n' "${PARAM_DB_PASS}"
+        return 0
+    fi
+    if [[ -n "${DB_EXISTING_PASS}" ]]
+    then
+        printf '%s\n' "${DB_EXISTING_PASS}"
         return 0
     fi
     read_db_pass_from_conf
