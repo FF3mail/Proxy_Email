@@ -1,8 +1,7 @@
 -- PROMPT-73 — per-referent routing/watch mode overrides (Option A).
 -- Additive nullable ENUM columns on referents; NULL = inherit process-global env default.
 -- Idempotent for re-run (MariaDB 10.x+).
-
-USE mail_proxy;
+-- Target database is selected by the mysql client invocation (no hard-coded USE).
 
 SET @db := DATABASE();
 

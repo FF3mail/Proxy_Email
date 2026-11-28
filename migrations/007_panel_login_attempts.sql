@@ -1,7 +1,6 @@
 -- Issue #136 / SEC-10: panel login attempts keyed by login + IP (DAT-18).
 -- Idempotent: CREATE TABLE IF NOT EXISTS only. No DROP / destructive ALTER.
-
-USE mail_proxy;
+-- Target database is selected by the installer (DB_NAME) or mysql invocation.
 
 CREATE TABLE IF NOT EXISTS panel_login_attempts (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,

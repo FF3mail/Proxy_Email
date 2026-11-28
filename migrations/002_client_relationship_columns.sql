@@ -1,8 +1,7 @@
 -- PROMPT-54 / PROMPT-53 §19 — additive ClientRelationship columns on `clients`.
 -- Idempotent for re-run: skips ADD COLUMN / ADD KEY if already present (MariaDB 10.x+).
 -- Does NOT drop or rename legacy columns (clients.email, referents.local_inbox/outbox).
-
-USE mail_proxy;
+-- Target database is selected by the mysql client invocation (no hard-coded USE).
 
 -- Columns (NULLable during backfill)
 SET @db := DATABASE();

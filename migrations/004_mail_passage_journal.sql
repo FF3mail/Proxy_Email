@@ -1,7 +1,7 @@
 -- PROMPT-79.2 — durable mail-passage journal (ADR-001).
--- Idempotent: creates table only if missing. Does not modify schema.sql or 003.
-
-USE mail_proxy;
+-- Idempotent: creates table only if missing.
+-- Target database is selected by the installer (DB_NAME) or mysql invocation.
+-- Fresh installs also define the final table (004+005) in schema.sql (issue #190).
 
 CREATE TABLE IF NOT EXISTS mail_passage_journal (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,

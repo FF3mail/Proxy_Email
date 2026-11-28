@@ -264,7 +264,7 @@ Refusing to harden /var/vmail until ownership is vmail:vmail (found root:root)
 |-----------|-----------|
 | `schema.sql` | **Не импортируется**, если в БД уже есть таблицы (`schema_already_installed`) |
 | `panel_admins` | `CREATE TABLE IF NOT EXISTS` от учётной записи приложения в фазе Database |
-| `panel_login_attempts` (DAT-18 / SEC-10) | Файл `migrations/007_panel_login_attempts.sql` применяется **от root MariaDB** в фазе Database (idempotent, только `CREATE TABLE IF NOT EXISTS`) |
+| `panel_login_attempts` (DAT-18 / SEC-10) | Файл `migrations/007_panel_login_attempts.sql` применяется **от root MariaDB** в фазе Database к **`DB_NAME`** (idempotent, только `CREATE TABLE IF NOT EXISTS`; в SQL нет `USE …`) |
 | `panel_admins.must_change_password` (DAT-9 / SEC-11) | Файл `migrations/008_panel_admins_must_change_password.sql` применяется **от root MariaDB** в фазе Database к **`DB_NAME`** (idempotent, `ADD COLUMN IF NOT EXISTS`; в SQL нет `USE …`) |
 | `clients.referent_id` (DAT-11) | Файл `migrations/009_clients_referent_id_restrict.sql` применяется **от root MariaDB** в фазе Database к **`DB_NAME`** (idempotent, замена FK на `ON DELETE RESTRICT`) |
 | Свежая установка | Таблица также создаётся из `schema.sql`; повторное применение `007`/`008`/`009` безопасно |
@@ -278,7 +278,7 @@ DB_NAME="$(python3 -c "import configparser; c=configparser.ConfigParser(); c.rea
 ROOT_CNF="$(mktemp)"
 chmod 600 "$ROOT_CNF"
 # Заполните [client] user=root и password=… (как в iRedMail/MariaDB), затем:
-mysql --defaults-file="$ROOT_CNF" < migrations/007_panel_login_attempts.sql
+mysql --defaults-file="$ROOT_CNF" "$DB_NAME" < migrations/007_panel_login_attempts.sql
 mysql --defaults-file="$ROOT_CNF" "$DB_NAME" < migrations/008_panel_admins_must_change_password.sql
 mysql --defaults-file="$ROOT_CNF" "$DB_NAME" < migrations/009_clients_referent_id_restrict.sql
 rm -f "$ROOT_CNF"

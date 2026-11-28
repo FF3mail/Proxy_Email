@@ -121,6 +121,8 @@ REQUIRED_FILES=(
     "./logrotate-mail-proxy"
     "./tmpfiles.d-mail-proxy.conf"
     "./schema.sql"
+    "./migrations/004_mail_passage_journal.sql"
+    "./migrations/005_mail_passage_journal_skipped.sql"
     "./migrations/007_panel_login_attempts.sql"
     "./migrations/008_panel_admins_must_change_password.sql"
     "./migrations/009_clients_referent_id_restrict.sql"
@@ -529,12 +531,30 @@ CREATE TABLE IF NOT EXISTS panel_admins (
 SQL
 }
 
+# Idempotent JRN-1 / DAT-2 upgrade path (issue #190): applies migrations/004 then 005 as root.
+ensure_mail_passage_journal_table() {
+    local migration_004="./migrations/004_mail_passage_journal.sql"
+    local migration_005="./migrations/005_mail_passage_journal_skipped.sql"
+    require_file "$migration_004"
+    require_file "$migration_005"
+    log_info "Ensuring mail_passage_journal table exists (migrations 004+005, idempotent)"
+    if ! mysql_root_client "${DB_NAME}" < "$migration_004"
+    then
+        fatal "mail_passage_journal migration 004 failed (see mysql/mariadb errors above)"
+    fi
+    if ! mysql_root_client "${DB_NAME}" < "$migration_005"
+    then
+        fatal "mail_passage_journal migration 005 failed (see mysql/mariadb errors above)"
+    fi
+    log_ok "mail_passage_journal migrations 004+005 applied (CREATE IF NOT EXISTS + skipped/detail)"
+}
+
 # Idempotent DAT-18 / SEC-10 upgrade path (issue #140): applies migrations/007 as root.
 ensure_panel_login_attempts_table() {
     local migration_file="./migrations/007_panel_login_attempts.sql"
     require_file "$migration_file"
     log_info "Ensuring panel_login_attempts table exists (migration 007, idempotent)"
-    if ! mysql_root_client < "$migration_file"
+    if ! mysql_root_client "${DB_NAME}" < "$migration_file"
     then
         fatal "panel_login_attempts migration failed (see mysql/mariadb errors above)"
     fi
@@ -627,6 +647,17 @@ panel_login_attempts_table_exists() {
     count="$(
         mysql_mail_proxy_client \
             -N -e "SHOW TABLES LIKE 'panel_login_attempts';" \
+            2>/dev/null \
+            || true
+    )"
+    [[ -n "${count}" ]]
+}
+
+mail_passage_journal_table_exists() {
+    local count
+    count="$(
+        mysql_mail_proxy_client \
+            -N -e "SHOW TABLES LIKE 'mail_passage_journal';" \
             2>/dev/null \
             || true
     )"
@@ -736,6 +767,7 @@ migrate_panel_auth() {
     install_traps
     log_info "Panel auth migration (idempotent)"
     ensure_panel_admins_table
+    ensure_mail_passage_journal_table
     ensure_panel_login_attempts_table
     ensure_panel_admins_must_change_password_column
     ensure_clients_referent_fk_restrict
@@ -800,6 +832,13 @@ seed_panel_master() {
 validate_panel_auth() {
     log_info "Validating panel authentication (upgrade safety)"
     ensure_panel_admins_table
+
+    if mail_passage_journal_table_exists
+    then
+        log_ok "Database: mail_passage_journal table present (JRN-1 / DAT-2)"
+    else
+        log_warn "Database: mail_passage_journal missing — daemon journal writes fail-closed until migrations 004+005 are applied"
+    fi
 
     if panel_login_attempts_table_exists
     then
