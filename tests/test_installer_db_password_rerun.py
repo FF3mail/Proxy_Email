@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -37,6 +37,7 @@ def _run_phase(
     if conf_exists:
         db_conf.write_bytes(conf_content)
     events = tmp / "events"
+    supplied_password_literal = shlex.quote(supplied_password)
     existence_body = (
         "fatal 'simulated database-account lookup failure'"
         if query_fails
@@ -47,8 +48,8 @@ def _run_phase(
         set +o histexpand
         set -euo pipefail
         cd "{ROOT}"
-        PARAM_DB_PASS="${{HARNESS_PARAM_DB_PASS-}}"
         source "./delta-transit-install.sh"
+        PARAM_DB_PASS={supplied_password_literal}
         CONFIG_DIR="{config_dir}"
         DB_CONF="{db_conf}"
         DB_NAME="mail_proxy"
@@ -84,7 +85,6 @@ def _run_phase(
     )
     proc = subprocess.run(
         ["bash", "-c", script],
-        env={**os.environ, "HARNESS_PARAM_DB_PASS": supplied_password},
         capture_output=True,
         text=True,
         check=False,
@@ -171,6 +171,10 @@ class InstallerDbPasswordRerunBehaviorTests(unittest.TestCase):
                 "write_db_config",
             ):
                 self.assertIn(name, called)
+            self.assertIn(
+                "import_schema:generated-first-install-password",
+                called,
+            )
 
     def test_case_6_fresh_install_honors_supplied_password(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -191,6 +195,10 @@ class InstallerDbPasswordRerunBehaviorTests(unittest.TestCase):
             )
             self.assertNotIn(
                 "generate_db_password", events.read_text(encoding="utf-8")
+            )
+            self.assertIn(
+                "import_schema:operator-first-install-password",
+                events.read_text(encoding="utf-8"),
             )
 
     def test_case_7_existing_path_uses_old_password_for_later_work(self) -> None:
@@ -273,19 +281,107 @@ class InstallerDbPasswordRerunBehaviorTests(unittest.TestCase):
             self.assertEqual(db_conf.read_bytes(), content)
             self.assertFalse(events.exists())
 
+    def test_case_12_import_failure_rerun_keeps_created_user_and_conf(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            config_dir = tmp / "config"
+            config_dir.mkdir()
+            db_conf = config_dir / "db.conf"
+            user_marker = tmp / "user-exists"
+            first_import_marker = tmp / "first-import-failed"
+            events = tmp / "events"
+            script = textwrap.dedent(
+                f"""
+                set +o histexpand
+                set -euo pipefail
+                cd "{ROOT}"
+                source "./delta-transit-install.sh"
+                CONFIG_DIR="{config_dir}"
+                DB_CONF="{db_conf}"
+                DB_NAME="mail_proxy"
+                DB_USER="mail_proxy"
+                render_report() {{ :; }}
+                ensure_mariadb_running() {{ :; }}
+                database_user_exists() {{ [[ -f "{user_marker}" ]]; }}
+                generate_db_password() {{
+                    PARAM_DB_PASS="interrupted-install-password"
+                    echo generate_db_password >> "{events}"
+                }}
+                create_database() {{ echo create_database >> "{events}"; }}
+                create_database_user() {{
+                    echo ALTER_USER >> "{events}"
+                    touch "{user_marker}"
+                }}
+                write_db_config() {{
+                    echo write_db_config >> "{events}"
+                    printf '[db]\\ndb_pass = %s\\n' "$PARAM_DB_PASS" > "$DB_CONF"
+                }}
+                import_schema() {{
+                    echo import_schema >> "{events}"
+                    if [[ ! -f "{first_import_marker}" ]]
+                    then
+                        touch "{first_import_marker}"
+                        fatal "simulated schema import failure"
+                    fi
+                }}
+                migrate_panel_auth() {{ echo migrate_panel_auth >> "{events}"; }}
+                generate_crypto_key() {{ echo generate_crypto_key >> "{events}"; }}
+                write_install_secrets() {{ echo write_install_secrets >> "{events}"; }}
+                validate_db_connectivity() {{ echo validate_db_connectivity >> "{events}"; }}
+                validate_change_me() {{ echo validate_change_me >> "{events}"; }}
+                log_info() {{ :; }}
+                log_ok() {{ :; }}
+                log_error() {{ printf '%s\\n' "$*" >&2; }}
+
+                set +e
+                ( phase_database )
+                first_rc=$?
+                set -e
+                [[ "$first_rc" -ne 0 ]]
+                [[ -f "$DB_CONF" ]]
+                [[ -f "{user_marker}" ]]
+                PARAM_DB_PASS=""
+                phase_database
+                [[ "$DB_INSTALL_STATE" == "existing" ]]
+                [[ "$(resolve_db_pass)" == "interrupted-install-password" ]]
+                printf 'FIRST_RC=%s SECOND_STATE=%s\\n' "$first_rc" "$DB_INSTALL_STATE"
+                """
+            )
+            proc = subprocess.run(
+                ["bash", "-c", script],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, _combined(proc))
+            self.assertIn("FIRST_RC=1 SECOND_STATE=existing", proc.stdout)
+            self.assertEqual(
+                db_conf.read_bytes(),
+                b"[db]\ndb_pass = interrupted-install-password\n",
+            )
+            called = events.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(called.count("ALTER_USER"), 1)
+            self.assertEqual(called.count("write_db_config"), 1)
+            self.assertEqual(called.count("import_schema"), 2)
+
 
 class InstallerDbPasswordRerunStaticTests(unittest.TestCase):
-    def test_param_db_pass_environment_value_is_preserved(self) -> None:
+    def test_param_db_pass_has_no_environment_input_channel(self) -> None:
         text = INSTALLER.read_text(encoding="utf-8")
-        self.assertIn('PARAM_DB_PASS="${PARAM_DB_PASS:-}"', text)
-        self.assertIn("export -n PARAM_DB_PASS", text)
-        self.assertNotIn('PARAM_DB_PASS=""', text)
+        self.assertIn('PARAM_DB_PASS=""', text)
+        self.assertNotIn('PARAM_DB_PASS="${PARAM_DB_PASS:-}"', text)
+        self.assertNotIn("export -n PARAM_DB_PASS", text)
+
+    def test_fresh_db_config_is_written_before_schema_import(self) -> None:
+        text = INSTALLER.read_text(encoding="utf-8")
+        phase = text.split("phase_database() {", 1)[1].split("\n}", 1)[0]
+        self.assertLess(phase.index("write_db_config"), phase.index("import_schema"))
 
     def test_existing_branch_does_not_call_credential_mutators(self) -> None:
         text = INSTALLER.read_text(encoding="utf-8")
         phase = text.split("phase_database() {", 1)[1].split("\n}", 1)[0]
         self.assertIn("determine_database_install_state", phase)
-        self.assertEqual(phase.count('[[ "$DB_INSTALL_STATE" == "fresh" ]]'), 2)
+        self.assertEqual(phase.count('[[ "$DB_INSTALL_STATE" == "fresh" ]]'), 1)
         self.assertNotIn("ALTER USER", phase)
 
     def test_no_rotation_flag_or_option_added(self) -> None:

@@ -139,8 +139,7 @@ declare -A PHASE_STATUS
 _CLEANUP_DONE=0
 
 MYSQL_ROOT_PASSWORD=""
-PARAM_DB_PASS="${PARAM_DB_PASS:-}"
-export -n PARAM_DB_PASS
+PARAM_DB_PASS=""
 PARAM_APP_URL=""
 PARAM_PIP_MIRROR=""
 PANEL_MASTER_USERNAME=""
@@ -1512,12 +1511,9 @@ phase_database() {
         generate_db_password
         create_database
         create_database_user
-    fi
-    import_schema
-    if [[ "$DB_INSTALL_STATE" == "fresh" ]]
-    then
         write_db_config
     fi
+    import_schema
     migrate_panel_auth
     generate_crypto_key
     write_install_secrets
