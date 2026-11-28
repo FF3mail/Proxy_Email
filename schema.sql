@@ -1,5 +1,6 @@
-CREATE DATABASE IF NOT EXISTS mail_proxy CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-USE mail_proxy;
+-- Target database is selected by the installer (DB_NAME) or by the mysql
+-- client invocation. Do not hard-code CREATE DATABASE / USE here: those
+-- redirect stdin imports away from the intended schema (issue #190).
 
 -- 1. Таблица referents
 CREATE TABLE IF NOT EXISTS referents (
@@ -137,4 +138,27 @@ CREATE TABLE IF NOT EXISTS panel_login_attempts (
     PRIMARY KEY (id),
     KEY idx_pla_login_ip_ts (login, ip, attempted_at),
     KEY idx_pla_attempted_at (attempted_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Mail passage journal (JRN-1 / DAT-2 / DAT-3): final shape of migrations 004+005.
+-- Fresh installs get this from schema.sql; upgrades apply 004 then 005.
+CREATE TABLE IF NOT EXISTS mail_passage_journal (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    event_ts DATETIME(0) NOT NULL COMMENT 'UTC, set by application',
+    event_type ENUM('delivered', 'disposed', 'skipped') NOT NULL,
+    direction ENUM('inbound', 'outbound') NOT NULL,
+    referent_name VARCHAR(255) NULL,
+    client_name VARCHAR(255) NULL,
+    local_mailbox VARCHAR(255) NULL,
+    external_mailbox VARCHAR(255) NULL,
+    received_at DATETIME(0) NULL COMMENT 'UTC, set by application',
+    action_at DATETIME(0) NULL COMMENT 'UTC send or delete time, set by application',
+    disposal_reason VARCHAR(64) NULL,
+    notified TINYINT(1) NOT NULL DEFAULT 0,
+    source_message_id VARCHAR(998) NULL,
+    detail VARCHAR(1024) NULL COMMENT 'Filenames / expected-actual subject / counts (app-truncated)',
+    PRIMARY KEY (id),
+    KEY idx_mpj_event_ts (event_ts),
+    KEY idx_mpj_event_type_ts (event_type, event_ts),
+    KEY idx_mpj_disposal_reason_ts (disposal_reason, event_ts)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

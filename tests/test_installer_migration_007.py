@@ -57,6 +57,7 @@ class InstallerMigration007Tests(unittest.TestCase):
         body = _ensure_007_body(_read_installer())
         self.assertIn("./migrations/007_panel_login_attempts.sql", body)
         self.assertIn("mysql_root_client", body)
+        self.assertIn('"${DB_NAME}"', body)
         self.assertNotIn("-p${", body)
         self.assertNotIn("-u \"${DB_USER}\"", body)
 
@@ -70,6 +71,8 @@ class InstallerMigration007Tests(unittest.TestCase):
         )
         self.assertIn("CREATE TABLE IF NOT EXISTS panel_login_attempts", migration)
         self.assertNotIn("DROP TABLE", migration.upper())
+        self.assertNotIn("USE MAIL_PROXY", migration.upper())
+        self.assertNotIn("USE `MAIL_PROXY`", migration.upper())
 
 
 if __name__ == "__main__":

@@ -1,7 +1,6 @@
 -- PROMPT-79.2d — journal event_type=skipped + detail column.
--- Does not modify schema.sql or 003/004 create statements.
-
-USE mail_proxy;
+-- Target database is selected by the installer (DB_NAME) or mysql invocation.
+-- Fresh installs already include skipped+detail in schema.sql (issue #190).
 
 ALTER TABLE mail_passage_journal
     MODIFY COLUMN event_type ENUM('delivered', 'disposed', 'skipped') NOT NULL;
