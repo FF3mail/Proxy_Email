@@ -35,7 +35,11 @@ from watchdog.events import FileSystemEventHandler
 
 # PROMPT-58: RelationshipLookup for live relationship resolution (inbound/outbound).
 # relationship_lookup.py has no top-level side effects beyond class/function defs.
-from relationship_lookup import RelationshipLookup
+from relationship_lookup import (
+    RelationshipLookup,
+    STATUS_INACTIVE,
+    STATUS_NO_MATCH,
+)
 from supervisor_db import (
     SUPERVISOR_MAX_STATEMENT_TIME_SEC,
     SupervisorQueryFailed,
@@ -376,6 +380,59 @@ class MailHandler:
         # Live relationship graph lookups (RelationshipLookup).
         self._relationship_lookup = RelationshipLookup(db)
         self._passage_journal = MailPassageJournal(db)
+
+    def _log_left_in_place_inactive(
+        self,
+        *,
+        direction: str,
+        relationship_id: Optional[int] = None,
+        **fields: Any,
+    ) -> None:
+        """One INFO line per leave-in-place decision (ACT-6 / DMN-6)."""
+        parts = [f'{k}={v}' for k, v in fields.items() if v is not None]
+        extra = (' ' + ' '.join(parts)) if parts else ''
+        logger.info(
+            '[MAIL_DISPOSAL] left in place, relationship inactive '
+            'direction=%s relationship_id=%s%s',
+            direction,
+            relationship_id if relationship_id is not None else '(none)',
+            extra,
+        )
+
+    def _relationship_inactive_leave_in_place(
+        self,
+        relationship_id: Optional[int],
+        *,
+        direction: str,
+        **fields: Any,
+    ) -> bool:
+        """
+        Re-read working state with the same predicate as poll/watch.
+        True → caller must leave the message untouched (no journal, delete, send).
+        """
+        if relationship_id is None:
+            return False
+        try:
+            working = self._relationship_lookup.relationship_is_working(
+                int(relationship_id)
+            )
+        except Exception as exc:
+            logger.error(
+                '[MAIL_DISPOSAL] relationship working-state re-check failed '
+                'direction=%s relationship_id=%s error=%s — leave in place',
+                direction,
+                relationship_id,
+                exc,
+            )
+            return True
+        if working:
+            return False
+        self._log_left_in_place_inactive(
+            direction=direction,
+            relationship_id=relationship_id,
+            **fields,
+        )
+        return True
 
     def _plain_auth_login(self, acc: Dict[str, Any]) -> str:
         """Возвращает логин для plain-аутентификации (username или email)."""
@@ -862,7 +919,22 @@ class MailHandler:
                         temp_path, referent_data, acc
                     )
                     if result.dispose_imap:
-                        if self._dispose_imap_message(
+                        # Last-line re-check before IMAP delete (DMN-6).
+                        if result.plan.skip_reason == SKIP_RELATIONSHIP_INACTIVE:
+                            self._log_left_in_place_inactive(
+                                direction='inbound',
+                                relationship_id=result.plan.relationship_id,
+                                account=str(acc.get('email') or ''),
+                                uid=uid or seq,
+                            )
+                        elif self._relationship_inactive_leave_in_place(
+                            result.plan.relationship_id,
+                            direction='inbound',
+                            account=str(acc.get('email') or ''),
+                            uid=uid or seq,
+                        ):
+                            pass
+                        elif self._dispose_imap_message(
                             mail,
                             uid,
                             num,
@@ -926,7 +998,18 @@ class MailHandler:
                     plan, False, source_message_id=source_message_id
                 )
 
-            if plan.skip_reason in (SKIP_NO_RELATIONSHIP, SKIP_RELATIONSHIP_INACTIVE):
+            if plan.skip_reason == SKIP_RELATIONSHIP_INACTIVE:
+                self._log_left_in_place_inactive(
+                    direction='inbound',
+                    relationship_id=plan.relationship_id,
+                    account=account_email,
+                    sender=from_addr or '(empty)',
+                )
+                return finalize_inbound_process_result(
+                    plan, False, source_message_id=source_message_id
+                )
+
+            if plan.skip_reason == SKIP_NO_RELATIONSHIP:
                 reason = disposal_reason_for_skip(plan.skip_reason)
                 assert reason is not None
                 logger.info(
@@ -988,6 +1071,15 @@ class MailHandler:
                     source_message_id=source_message_id,
                 )
             if inbound_class.is_invalid:
+                if self._relationship_inactive_leave_in_place(
+                    plan.relationship_id,
+                    direction='inbound',
+                    account=account_email,
+                    sender=from_addr or '(empty)',
+                ):
+                    return finalize_inbound_process_result(
+                        plan, False, source_message_id=source_message_id
+                    )
                 reason = inbound_class.reason or 'zero_attachments'
                 logger.info(
                     '[MAIL_DISPOSAL] inbound invalid attachment reason=%s account=%s '
@@ -1098,6 +1190,15 @@ class MailHandler:
                     plan, False, source_message_id=source_message_id
                 )
 
+            if self._relationship_inactive_leave_in_place(
+                plan.relationship_id,
+                direction='inbound',
+                account=account_email,
+                sender=from_addr or '(empty)',
+            ):
+                return finalize_inbound_process_result(
+                    plan, False, source_message_id=source_message_id
+                )
             logger.info(
                 'Delivering incoming external mail to local SMTP: %s '
                 '(mode=%s relationship_id=%s target=%s maildir=%s '
@@ -1170,7 +1271,18 @@ class MailHandler:
         One journal row per accepted recipient per child (PROMPT-79.2).
         Returns (delivered, smtp_error).
         """
-        dto = self._relationship_lookup.resolve_inbound(int(account_id), from_addr)
+        classified = self._relationship_lookup.classify_inbound(
+            int(account_id), from_addr
+        )
+        if classified.status == STATUS_INACTIVE:
+            self._log_left_in_place_inactive(
+                direction='inbound',
+                relationship_id=classified.relationship_id or plan.relationship_id,
+                account_id=account_id,
+                sender=from_addr or '(empty)',
+            )
+            return False, 'relationship_inactive'
+        dto = classified.dto
         if dto is None:
             logger.error(
                 '[MESSAGE_REBUILD] inbound_missing_dto relationship_id=%s',
@@ -1360,13 +1472,18 @@ class MailHandler:
             )
             return False
 
-        if classified.status in ('no_match', 'relationship_inactive'):
-            # Race: relationship changed between enqueue and send.
-            reason = (
-                'relationship_inactive'
-                if classified.status == 'relationship_inactive'
-                else 'no_relationship'
+        if classified.status == STATUS_INACTIVE:
+            # Race: relationship turned inactive between enqueue and send (DMN-6).
+            self._log_left_in_place_inactive(
+                direction='outbound',
+                relationship_id=classified.relationship_id,
+                file=file_path.name,
             )
+            return False
+
+        if classified.status == STATUS_NO_MATCH:
+            # Race: relationship gone between enqueue and send.
+            reason = 'no_relationship'
             try:
                 journal_id = journal_disposed(
                     self._passage_journal,
@@ -1420,6 +1537,12 @@ class MailHandler:
             )
             return False
         if policy.is_invalid:
+            if self._relationship_inactive_leave_in_place(
+                dto.relationship_id,
+                direction='outbound',
+                file=file_path.name,
+            ):
+                return False
             reason = policy.reason or 'zero_attachments'
             try:
                 journal_id = journal_disposed(
@@ -1468,6 +1591,12 @@ class MailHandler:
         server = None
 
         try:
+            if self._relationship_inactive_leave_in_place(
+                dto.relationship_id,
+                direction='outbound',
+                file=file_path.name,
+            ):
+                return False
             if not self._validate_account_settings(acc, 'smtp_encryption', 'SMTP'):
                 return False
             logger.info(
@@ -2474,7 +2603,16 @@ class ProxyDaemon:
             )
             return
 
-        if plan.skip_reason in (SKIP_NO_RELATIONSHIP, SKIP_RELATIONSHIP_INACTIVE):
+        if plan.skip_reason == SKIP_RELATIONSHIP_INACTIVE:
+            self._mail_handler._log_left_in_place_inactive(
+                direction='outbound',
+                relationship_id=plan.relationship_id,
+                referent=referent_data['id'],
+                file=file_path.name,
+            )
+            return
+
+        if plan.skip_reason == SKIP_NO_RELATIONSHIP:
             reason = disposal_reason_for_skip(plan.skip_reason)
             assert reason is not None
             logger.info(

@@ -423,6 +423,25 @@ class RelationshipLookup:
             max_statement_time=max_statement_time,
         )
 
+    def relationship_is_working(self, relationship_id: int) -> bool:
+        """
+        True iff this relationship would be selected by list_poll_targets /
+        list_watch_targets (same _VALID_RELATIONSHIP_WHERE predicate: client,
+        external account, and referent all active, plus completeness).
+        """
+        dto = self._fetch_one(
+            f"""
+            {_RELATIONSHIP_SELECT}
+            FROM clients c
+            JOIN external_accounts ea ON ea.id = c.external_account_id
+            JOIN referents r ON r.id = c.referent_id
+            WHERE c.id = %s
+              AND {_VALID_RELATIONSHIP_WHERE}
+            """,
+            (int(relationship_id),),
+        )
+        return dto is not None
+
     def _fetch_one(
         self, sql: str, params: tuple
     ) -> Optional[ClientRelationshipDTO]:

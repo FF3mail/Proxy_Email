@@ -19,6 +19,7 @@ import sys
 import unittest
 from pathlib import Path
 from typing import Any, Dict, Optional
+from unittest.mock import MagicMock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -27,7 +28,12 @@ import mysql.connector
 from mysql.connector import Error as MySQLError
 from mysql.connector import errorcode
 
-from relationship_lookup import RelationshipLookup, normalize_email
+from relationship_lookup import (
+    STATUS_INACTIVE,
+    STATUS_MATCHED,
+    RelationshipLookup,
+    normalize_email,
+)
 
 TEST_DB_HOST = os.environ.get('RELATIONSHIP_TEST_DB_HOST', '127.0.0.1')
 TEST_DB_PORT = int(os.environ.get('RELATIONSHIP_TEST_DB_PORT', '3306'))
@@ -80,6 +86,26 @@ class NormalizeEmailTestCase(unittest.TestCase):
             normalize_email('  Client1@Partner.COM '), 'client1@partner.com'
         )
         self.assertEqual(normalize_email(''), '')
+
+
+class RelationshipWorkingPredicateTest(unittest.TestCase):
+    """Issue #198: re-check uses the same working predicate as poll/watch."""
+
+    def test_relationship_is_working_reuses_valid_where(self) -> None:
+        lookup = RelationshipLookup(MagicMock())
+        lookup._fetch_one = MagicMock(return_value=None)
+        self.assertFalse(lookup.relationship_is_working(9))
+        sql, params = lookup._fetch_one.call_args[0]
+        self.assertEqual(params, (9,))
+        self.assertIn('c.id = %s', sql)
+        self.assertIn('c.active = 1', sql)
+        self.assertIn('ea.active = 1', sql)
+        self.assertIn('r.active = 1', sql)
+
+    def test_relationship_is_working_true_when_fetch_returns_dto(self) -> None:
+        lookup = RelationshipLookup(MagicMock())
+        lookup._fetch_one = MagicMock(return_value=object())
+        self.assertTrue(lookup.relationship_is_working(1))
 
 
 def _execute_script(conn, script: str) -> None:
@@ -240,6 +266,61 @@ class RelationshipLookupTestCase(unittest.TestCase):
         conn.close()
         self.assertEqual(self.lookup.list_poll_targets(), [])
         self.assertEqual(self.lookup.list_watch_targets(), [])
+
+    def test_inactive_referent_classify_inactive_not_poll_target(self) -> None:
+        conn = _admin_connect(TEST_DB_NAME)
+        rid = _insert_referent(
+            conn, 'Ivan', 'ivan-in@test.loc', '/var/vmail/ivan/Maildir', active=0
+        )
+        acc = _insert_account(conn, rid, 'ref1@hmail.de')
+        cid = _insert_relationship(
+            conn,
+            rid,
+            'legacy1@test.loc',
+            'client1@partner.com',
+            'client1@local.loc',
+            'ref1@local.loc',
+            acc,
+            '/var/vmail/client1/Maildir',
+            active=1,
+        )
+        conn.close()
+        classified = self.lookup.classify_inbound(acc, 'client1@partner.com')
+        self.assertEqual(classified.status, STATUS_INACTIVE)
+        self.assertFalse(self.lookup.relationship_is_working(cid))
+        self.assertEqual(self.lookup.list_poll_targets(), [])
+        self.assertEqual(self.lookup.list_watch_targets(), [])
+
+    def test_inactive_client_classify_inactive_then_working_after_activate(self) -> None:
+        conn = _admin_connect(TEST_DB_NAME)
+        rid = _insert_referent(
+            conn, 'Ivan', 'ivan-in@test.loc', '/var/vmail/ivan/Maildir', active=1
+        )
+        acc = _insert_account(conn, rid, 'ref1@hmail.de')
+        cid = _insert_relationship(
+            conn,
+            rid,
+            'legacy1@test.loc',
+            'client1@partner.com',
+            'client1@local.loc',
+            'ref1@local.loc',
+            acc,
+            '/var/vmail/client1/Maildir',
+            active=0,
+        )
+        classified = self.lookup.classify_inbound(acc, 'client1@partner.com')
+        self.assertEqual(classified.status, STATUS_INACTIVE)
+        self.assertFalse(self.lookup.relationship_is_working(cid))
+        self.assertEqual(self.lookup.list_poll_targets(), [])
+        cursor = conn.cursor()
+        cursor.execute('UPDATE clients SET active = 1 WHERE id = %s', (cid,))
+        conn.commit()
+        cursor.close()
+        conn.close()
+        classified = self.lookup.classify_inbound(acc, 'client1@partner.com')
+        self.assertEqual(classified.status, STATUS_MATCHED)
+        self.assertTrue(self.lookup.relationship_is_working(cid))
+        self.assertEqual(len(self.lookup.list_poll_targets()), 1)
 
     def test_inactive_referent_not_routable(self) -> None:
         conn = _admin_connect(TEST_DB_NAME)
