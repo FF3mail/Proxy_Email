@@ -69,6 +69,80 @@ log_warn()  { echo -e "${YELLOW}[WARN]${NC} $*"; }
 log_error() { echo -e "${RED}[ERROR]${NC} $*"; }
 
 # -----------------------------------------------------------------------------
+# MariaDB root client without password on argv (DEV-42 / INS-8 remainder)
+# Temporary option file via --defaults-file (0600); same safety properties as
+# installer helpers, local to this standalone script (not sourced from installer).
+# -----------------------------------------------------------------------------
+
+# Write [client] option file. Password is never passed on an external command
+# argv (printf is a shell builtin). Values use double quotes with \ and "
+# escaped, matching installer mysql_write_client_option_file semantics.
+mysql_write_client_option_file() {
+    local cnf="$1"
+    local user="$2"
+    local pass="$3"
+    local esc_user esc_pass
+
+    if [[ "$pass" == *$'\n'* || "$pass" == *$'\r'* ]]; then
+        log_error "MariaDB password rejected (must not contain newline)"
+        return 2
+    fi
+
+    esc_user="${user//\\/\\\\}"
+    esc_user="${esc_user//\"/\\\"}"
+    esc_pass="${pass//\\/\\\\}"
+    esc_pass="${esc_pass//\"/\\\"}"
+
+    (umask 077 && : >"$cnf") || return 1
+    chmod 600 "$cnf" || return 1
+    {
+        printf '%s\n' '[client]'
+        printf 'user="%s"\n' "$esc_user"
+        printf 'password="%s"\n' "$esc_pass"
+    } >"$cnf" || return 1
+    chmod 600 "$cnf" || return 1
+}
+
+mysql_client_with_defaults_file() {
+    local cnf="$1"
+    shift
+    mysql \
+        --defaults-file="${cnf}" \
+        "$@"
+}
+
+# Root mysql CLI: empty password → socket-style mysql -u root (no option file);
+# non-empty → temporary --defaults-file only (never -p / --password / MYSQL_PWD).
+mysql_root_client() {
+    local cnf rc
+    if [[ -z "${MYSQL_ROOT_PASSWORD}" ]]; then
+        mysql -u root "$@"
+        return $?
+    fi
+    cnf="$(mktemp)" || {
+        log_error "Failed to create temporary MariaDB client option file"
+        return 1
+    }
+    # shellcheck disable=SC2064
+    trap "rm -f $(printf '%q' "$cnf")" EXIT
+    # shellcheck disable=SC2064
+    trap "rm -f $(printf '%q' "$cnf"); exit 130" INT
+    # shellcheck disable=SC2064
+    trap "rm -f $(printf '%q' "$cnf"); exit 143" TERM
+    if ! mysql_write_client_option_file "$cnf" root "$MYSQL_ROOT_PASSWORD"; then
+        rm -f "$cnf"
+        trap - EXIT INT TERM
+        log_error "Failed to write temporary MariaDB client option file"
+        return 1
+    fi
+    mysql_client_with_defaults_file "${cnf}" "$@"
+    rc=$?
+    rm -f "$cnf"
+    trap - EXIT INT TERM
+    return "$rc"
+}
+
+# -----------------------------------------------------------------------------
 # Состояние
 # -----------------------------------------------------------------------------
 
@@ -439,7 +513,7 @@ fi
 set +e
 
 MYSQL_RESULT=$(
-mysql -u root -p"${MYSQL_ROOT_PASSWORD}" -N -B -e "
+mysql_root_client -N -B -e "
 USE vmail;
 ${SQL_QUERY}
 SELECT ROW_COUNT();

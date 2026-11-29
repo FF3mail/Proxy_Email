@@ -118,7 +118,7 @@ MySQL root password:
 
 - Ввод **скрыт** (символы не отображаются).
 - Используется тот же пароль `root`, что при первоначальной установке MariaDB / iRedMail.
-- Нужен для `UPDATE vmail.mailbox SET quota = …` от имени `mysql -u root`.
+- Нужен для `UPDATE vmail.mailbox SET quota = …` от имени root: при непустом пароле клиент вызывается через временный файл параметров (`chmod 600`, `mysql --defaults-file=…`), **без** `-p` в argv; при пустом пароле — `mysql -u root` по сокету.
 
 **Запрос 2 — выбор почтовых ящиков**
 
