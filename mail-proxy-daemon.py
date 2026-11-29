@@ -36,6 +36,7 @@ from watchdog.events import FileSystemEventHandler
 # PROMPT-58: RelationshipLookup for live relationship resolution (inbound/outbound).
 # relationship_lookup.py has no top-level side effects beyond class/function defs.
 from relationship_lookup import (
+    RELATIONSHIP_WORKING_PREDICATE,
     RelationshipLookup,
     STATUS_INACTIVE,
     STATUS_NO_MATCH,
@@ -966,13 +967,13 @@ class MailHandler:
         """Потоковая доставка письма из временного файла на локальный SMTP Postfix."""
         smtp = None
         plan = None
+        source_message_id = None
         try:
             with open(mail_file, 'rb') as header_f:
                 msg = email.message_from_binary_file(header_f)
             from_addr = extract_message_from_address(msg)
             account_id = int(account['id']) if account is not None else 0
             account_email = str(account.get('email') or '') if account else ''
-            source_message_id = None
             try:
                 source_message_id = str(msg.get('Message-ID') or '') or None
             except Exception:
@@ -2001,9 +2002,25 @@ class ImapPoller(threading.Thread):
             for acc in accounts:
                 if self._stop_event.is_set():
                     break
+                poll_eligible = int(
+                    acc.get('relationship_poll_eligible', 1) or 0
+                ) == 1
+                if not poll_eligible:
+                    # One account row appears once in this polling cycle. DEBUG
+                    # avoids a routine 60-second INFO line while inactive.
+                    logger.debug(
+                        'ImapPoller skipped account: relationship not working '
+                        'referent_id=%s account_id=%s email=%s',
+                        ref['id'],
+                        acc.get('id'),
+                        acc.get('email'),
+                    )
+                    continue
                 if not acc.get('imap_host'):
                     continue
-                task = ImapTask(referent_data=ref, account=acc)
+                task_account = dict(acc)
+                task_account.pop('relationship_poll_eligible', None)
+                task = ImapTask(referent_data=ref, account=task_account)
                 try:
                     self._queue.put_nowait(task)
                     task_count += 1
@@ -2099,13 +2116,20 @@ class ImapPoller(threading.Thread):
         try:
             conn = self._db.get_connection()
             cursor = conn.cursor(dictionary=True)
-            base_sql = """
-                SELECT id, email, auth_type, imap_host, imap_port,
-                       username, password_enc, imap_encryption,
-                       smtp_host, smtp_port, smtp_encryption,
-                       provider, client_id, client_secret_enc
-                FROM external_accounts
-                WHERE referent_id = %s AND active = 1
+            base_sql = f"""
+                SELECT ea.id, ea.email, ea.auth_type, ea.imap_host, ea.imap_port,
+                       ea.username, ea.password_enc, ea.imap_encryption,
+                       ea.smtp_host, ea.smtp_port, ea.smtp_encryption,
+                       ea.provider, ea.client_id, ea.client_secret_enc,
+                       CASE
+                           WHEN c.id IS NULL
+                                OR ({RELATIONSHIP_WORKING_PREDICATE})
+                           THEN 1 ELSE 0
+                       END AS relationship_poll_eligible
+                FROM external_accounts ea
+                LEFT JOIN clients c ON c.external_account_id = ea.id
+                LEFT JOIN referents r ON r.id = c.referent_id
+                WHERE ea.referent_id = %s AND ea.active = 1
             """
             sql = format_set_statement_select(base_sql, cap)
             cursor.execute(sql, (referent_id,))

@@ -15,7 +15,10 @@ Set RELATIONSHIP_TEST_SKIP=1 to skip when no database is available.
 from __future__ import annotations
 
 import os
+import importlib.util
+import queue
 import sys
+import threading
 import unittest
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -118,6 +121,11 @@ def _execute_script(conn, script: str) -> None:
         statement += line + '\n'
         if stripped.endswith(';'):
             cursor.execute(statement)
+            if cursor.with_rows:
+                cursor.fetchall()
+            while cursor.nextset():
+                if cursor.with_rows:
+                    cursor.fetchall()
             statement = ''
     cursor.close()
 
@@ -321,6 +329,50 @@ class RelationshipLookupTestCase(unittest.TestCase):
         self.assertEqual(classified.status, STATUS_MATCHED)
         self.assertTrue(self.lookup.relationship_is_working(cid))
         self.assertEqual(len(self.lookup.list_poll_targets()), 1)
+
+    def test_imap_poller_account_eligibility_with_live_database(self) -> None:
+        conn = _admin_connect(TEST_DB_NAME)
+        rid = _insert_referent(
+            conn, 'Ivan', 'ivan-in@test.loc', '/var/vmail/ivan/Maildir', active=1
+        )
+        acc = _insert_account(conn, rid, 'ref1@hmail.de', active=1)
+
+        module_name = f'mail_proxy_daemon_relationship_db_{id(self)}'
+        spec = importlib.util.spec_from_file_location(
+            module_name, ROOT / 'mail-proxy-daemon.py'
+        )
+        daemon_module = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        sys.modules[module_name] = daemon_module
+        spec.loader.exec_module(daemon_module)
+        poller = daemon_module.ImapPoller(
+            queue.Queue(), self.db, threading.Event()
+        )
+
+        no_relationship = poller._load_accounts_for_referent(rid)
+        self.assertEqual(no_relationship[0]['relationship_poll_eligible'], 1)
+
+        cid = _insert_relationship(
+            conn,
+            rid,
+            'legacy1@test.loc',
+            'client1@partner.com',
+            'client1@local.loc',
+            'ref1@local.loc',
+            acc,
+            '/var/vmail/client1/Maildir',
+            active=0,
+        )
+        inactive = poller._load_accounts_for_referent(rid)
+        self.assertEqual(inactive[0]['relationship_poll_eligible'], 0)
+
+        cursor = conn.cursor()
+        cursor.execute('UPDATE clients SET active = 1 WHERE id = %s', (cid,))
+        conn.commit()
+        cursor.close()
+        conn.close()
+        active = poller._load_accounts_for_referent(rid)
+        self.assertEqual(active[0]['relationship_poll_eligible'], 1)
 
     def test_inactive_referent_not_routable(self) -> None:
         conn = _admin_connect(TEST_DB_NAME)

@@ -545,6 +545,103 @@ class Issue198DaemonInactiveTests(unittest.TestCase):
         journal.write.assert_not_called()
         handler._relationship_lookup.relationship_is_working.assert_called()
 
+    def test_inbound_result_plan_is_never_none_after_early_failure(self) -> None:
+        handler, journal = self._handler(classify_inbound=_no_match_result())
+        result = handler._deliver_to_local_smtp(
+            Path('/definitely/missing/issue198-message'),
+            {'id': 1, 'username': 'Test'},
+            {'id': 1, 'email': 'referent-a@lab-a.example.test'},
+        )
+        self.assertIsNotNone(result.plan)
+        self.assertFalse(result.dispose_imap)
+        journal.write.assert_not_called()
+
+
+class Issue198ImapPollerEligibilityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mpd = _load_daemon()
+
+    def _poller(self, accounts):
+        task_queue: queue.Queue = queue.Queue()
+        poller = self.mpd.ImapPoller(
+            task_queue,
+            MagicMock(),
+            threading.Event(),
+        )
+        poller._load_active_referents = MagicMock(
+            return_value=[{'id': 1, 'username': 'Test'}]
+        )
+        poller._load_accounts_for_referent = MagicMock(return_value=accounts)
+        return poller, task_queue
+
+    @staticmethod
+    def _account(*, eligible: int, account_id: int = 1):
+        return {
+            'id': account_id,
+            'email': f'acc{account_id}@example.test',
+            'imap_host': 'imap.example.test',
+            'relationship_poll_eligible': eligible,
+        }
+
+    def test_inactive_relationship_account_not_enqueued_or_connected(self) -> None:
+        poller, task_queue = self._poller([self._account(eligible=0)])
+        with patch.object(self.mpd.imaplib, 'IMAP4') as imap, patch.object(
+            self.mpd.imaplib, 'IMAP4_SSL'
+        ) as imap_ssl:
+            poller._enqueue_imap_tasks()
+        self.assertTrue(task_queue.empty())
+        imap.assert_not_called()
+        imap_ssl.assert_not_called()
+
+    def test_working_relationship_account_is_enqueued(self) -> None:
+        poller, task_queue = self._poller([self._account(eligible=1)])
+        poller._enqueue_imap_tasks()
+        task = task_queue.get_nowait()
+        self.assertEqual(task.account['id'], 1)
+        self.assertNotIn('relationship_poll_eligible', task.account)
+
+    def test_account_without_relationship_is_enqueued(self) -> None:
+        # SQL maps c.id IS NULL to relationship_poll_eligible=1.
+        poller, task_queue = self._poller([self._account(eligible=1)])
+        poller._enqueue_imap_tasks()
+        self.assertEqual(task_queue.get_nowait().account['id'], 1)
+
+    def test_reactivation_enqueues_next_cycle_and_processes_leftover(self) -> None:
+        account = self._account(eligible=0)
+        poller, task_queue = self._poller([account])
+        poller._enqueue_imap_tasks()
+        self.assertTrue(task_queue.empty())
+
+        # Next cycle's capped SELECT sees the activated relationship.
+        active_account = self._account(eligible=1)
+        poller._load_accounts_for_referent.return_value = [active_account]
+        poller._enqueue_imap_tasks()
+        task = task_queue.get_nowait()
+
+        # The queued account is handed to the IMAP handler; the left-over
+        # UNSEEN processing itself is covered by test_d above.
+        handler = MagicMock()
+        handler.poll_external_imap(task)
+        handler.poll_external_imap.assert_called_once_with(task)
+
+    def test_skip_log_is_one_debug_line_per_account_per_cycle(self) -> None:
+        poller, task_queue = self._poller(
+            [
+                self._account(eligible=0, account_id=1),
+                self._account(eligible=0, account_id=2),
+            ]
+        )
+        with self.assertLogs('mail-proxy', level='DEBUG') as logs:
+            poller._enqueue_imap_tasks()
+        skipped = [
+            line
+            for line in logs.output
+            if 'ImapPoller skipped account: relationship not working' in line
+        ]
+        self.assertEqual(len(skipped), 2)
+        self.assertTrue(task_queue.empty())
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

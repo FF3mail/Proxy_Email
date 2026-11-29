@@ -59,7 +59,9 @@ _RELATIONSHIP_SELECT = """
 """
 
 # PROMPT-53 §9 — valid ClientRelationship predicate (routing-eligible rows only).
-_VALID_RELATIONSHIP_WHERE = """
+# Public so ImapPoller can apply the exact same working-relationship definition
+# inside its existing capped account SELECT (ACT-3 / ACT-6).
+RELATIONSHIP_WORKING_PREDICATE = """
     c.active = 1
     AND ea.active = 1
     AND r.active = 1
@@ -70,6 +72,9 @@ _VALID_RELATIONSHIP_WHERE = """
     AND c.local_client_maildir IS NOT NULL AND c.local_client_maildir <> ''
     AND ea.referent_id = c.referent_id
 """
+
+# Backward-compatible internal name for the lookup queries below.
+_VALID_RELATIONSHIP_WHERE = RELATIONSHIP_WORKING_PREDICATE
 
 
 class DatabaseConnectionProvider(Protocol):
