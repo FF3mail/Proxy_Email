@@ -2,7 +2,7 @@
 Description=DELTA-transit Mail Proxy Daemon
 Documentation=file:///usr/local/bin/mail-proxy-daemon.py
 After=network.target mariadb.service dovecot.service postfix.service
-Requires=mariadb.service
+Wants=mariadb.service
 
 [Service]
 Type=simple

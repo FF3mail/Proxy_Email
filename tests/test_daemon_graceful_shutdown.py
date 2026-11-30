@@ -203,8 +203,8 @@ class DatabasePoolTimeoutTests(unittest.TestCase):
                 raise RuntimeError('stop-after-capture')
 
             with patch.object(self.mpd.pooling, 'MySQLConnectionPool', side_effect=fake_pool):
-                with self.assertRaises(RuntimeError):
-                    self.mpd.Database(str(conf_path))
+                db = self.mpd.Database(str(conf_path))
+            self.assertIsNone(db._pool)
             self.assertEqual(
                 captured.get('connect_timeout'), self.mpd.DB_CONNECT_TIMEOUT_SEC
             )

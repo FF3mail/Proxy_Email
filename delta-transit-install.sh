@@ -3559,6 +3559,12 @@ enable_service() { systemctl enable mail-proxy.service; }
 verify_unit_paths() {
     grep -F "${VENV_PATH}/bin/python3" "$SYSTEMD_TARGET" >/dev/null \
         || fatal "VENV python not found in unit"
+    grep -F 'Wants=mariadb.service' "$SYSTEMD_TARGET" >/dev/null \
+        || fatal "Wants=mariadb.service missing from unit"
+    if grep -E '^Requires=mariadb\.service' "$SYSTEMD_TARGET" >/dev/null
+    then
+        fatal "Requires=mariadb.service must not be in unit (NFR-7 / ACC-103)"
+    fi
 }
 
 install_logrotate() {
@@ -3579,6 +3585,10 @@ install_tmpfiles() {
 phase_systemd() {
 
     log_info "Phase: systemd"
+
+    # Re-run / upgrade: always replace the unit and daemon-reload.
+    # This phase does not write db.conf or rotate the DB password (DEV-43)
+    # and does not create crypto.key (DEV-49; that is phase_database).
 
     validate_service_source
     install_tmpfiles
