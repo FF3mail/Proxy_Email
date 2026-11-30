@@ -301,7 +301,7 @@ class FailClosedJournalTests(unittest.TestCase):
         def write_once(*args, **kwargs):
             writes['n'] += 1
             if writes['n'] == 1:
-                raise RuntimeError('MariaDB gone')
+                raise self.mpd.DatabaseUnavailable('MariaDB gone')
             return 42
 
         handler = self._handler(write_once)
@@ -319,9 +319,45 @@ class FailClosedJournalTests(unittest.TestCase):
             referent = {'id': 1, 'username': 'ref'}
             result1 = handler._deliver_to_local_smtp(path, referent, account)
             self.assertFalse(result1.dispose_imap)
+            self.assertTrue(path.is_file())
             result2 = handler._deliver_to_local_smtp(path, referent, account)
             self.assertTrue(result2.dispose_imap)
             self.assertEqual(writes['n'], 2)
+            self.assertEqual(handler._passage_journal.write.call_count, 2)
+        finally:
+            path.unlink(missing_ok=True)
+
+    def test_classify_ok_then_journal_unavailable_no_duplicate(self) -> None:
+        """Classification succeeds; the DB drops before the journal INSERT."""
+        writes = {'ok': 0}
+
+        def write_once(*args, **kwargs):
+            if writes['ok'] == 0:
+                raise self.mpd.DatabaseUnavailable('connection lost before INSERT')
+            writes['ok'] += 1
+            return 7
+
+        handler = self._handler(write_once)
+        eml = (
+            b'From: unknown@example.test\r\n'
+            b'To: box@example.test\r\n'
+            b'Subject: hi\r\n'
+            b'\r\nbody\r\n'
+        )
+        with tempfile.NamedTemporaryFile(delete=False) as fh:
+            fh.write(eml)
+            path = Path(fh.name)
+        try:
+            account = {'id': 1, 'email': 'ext@example.test'}
+            referent = {'id': 1, 'username': 'ref'}
+            result1 = handler._deliver_to_local_smtp(path, referent, account)
+            self.assertFalse(result1.dispose_imap)
+            self.assertTrue(path.is_file(), 'source removed before journal commit')
+            writes['ok'] = 1
+            result2 = handler._deliver_to_local_smtp(path, referent, account)
+            self.assertTrue(result2.dispose_imap)
+            self.assertEqual(handler._passage_journal.write.call_count, 2)
+            self.assertEqual(writes['ok'], 2)
         finally:
             path.unlink(missing_ok=True)
 
@@ -430,6 +466,355 @@ class LoopResumeTests(unittest.TestCase):
         wd.on_created(event)
         wd.on_created(event)
         self.assertEqual(daemon._enqueue_outbound_file.call_count, 2)
+
+
+class PoolExhaustionAndLimiterTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mpd = _load_daemon()
+
+    def test_pool_exhaustion_does_not_discard_or_recreate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / 'db.conf'
+            _write_db_conf(conf)
+            created = {'n': 0}
+            healthy = MagicMock(name='healthy-pool')
+            healthy.get_connection.side_effect = self.mpd.pooling.PoolError(
+                'Failed getting connection; pool exhausted'
+            )
+
+            def factory(**kwargs):
+                created['n'] += 1
+                return healthy
+
+            with patch.object(self.mpd.pooling, 'MySQLConnectionPool', side_effect=factory):
+                db = self.mpd.Database(str(conf))
+                self.assertIs(db._pool, healthy)
+                with self.assertRaises(self.mpd.DatabaseUnavailable) as caught:
+                    db.get_connection()
+            self.assertIn('pool exhausted', str(caught.exception).lower())
+            self.assertIs(db._pool, healthy)
+            self.assertEqual(created['n'], 1)
+            self.assertEqual(db._retired_pools, [])
+
+    def test_discard_closes_idle_connections_when_api_exists(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / 'db.conf'
+            _write_db_conf(conf)
+            closed = {'n': 0}
+
+            class IdlePool:
+                def _remove_connections(self):
+                    closed['n'] += 1
+                    return 2
+
+            with patch.object(
+                self.mpd.pooling,
+                'MySQLConnectionPool',
+                side_effect=RuntimeError('no server'),
+            ):
+                db = self.mpd.Database(str(conf))
+            pool = IdlePool()
+            db._pool = pool
+            db._discard_pool_locked()
+            self.assertIsNone(db._pool)
+            self.assertEqual(closed['n'], 1)
+            self.assertIn(pool, db._retired_pools)
+            db._reap_retired_pools_locked()
+            self.assertEqual(closed['n'], 2)
+
+    def test_log_limiter_drops_oldest_keys(self) -> None:
+        clock = FakeClock()
+        limiter = self.mpd.RepeatLogLimiter(
+            min_interval_sec=10_000,
+            clock=clock,
+            max_keys=3,
+        )
+        for index in range(5):
+            clock.advance(1.0)
+            limiter.allow(f'err-{index}-unique text')
+        self.assertEqual(len(limiter._state), 3)
+        self.assertNotIn('err-0-unique text', limiter._state)
+        self.assertNotIn('err-1-unique text', limiter._state)
+        self.assertIn('err-4-unique text', limiter._state)
+
+
+def _mysql_exec(socket_path: Path, sql: str) -> str:
+    proc = subprocess.run(
+        [
+            'mysql',
+            '--no-defaults',
+            '--protocol=socket',
+            f'--socket={socket_path}',
+            '-u',
+            'root',
+            '-N',
+            '-B',
+            '-e',
+            sql,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr or proc.stdout)
+    return proc.stdout.strip()
+
+
+class TemporaryMariaDb:
+    """Throwaway MariaDB on 127.0.0.1 for issue #200 live checks."""
+
+    def __init__(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix='issue200-mdb-'))
+        self.datadir = self.root / 'data'
+        self.socket = self.root / 'mysql.sock'
+        self.pidfile = self.root / 'mysqld.pid'
+        self.errlog = self.root / 'mysqld.err'
+        self.port = 3307
+        self.user = 'mp_outage'
+        self.password = 'mp-outage-pass'
+        self.database = 'mp_outage'
+        self.proc: Optional[subprocess.Popen[str]] = None
+
+    def install_and_start(self) -> None:
+        install = subprocess.run(
+            [
+                'mariadb-install-db',
+                '--no-defaults',
+                f'--datadir={self.datadir}',
+                '--auth-root-authentication-method=normal',
+                '--skip-test-db',
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if install.returncode != 0:
+            raise RuntimeError(install.stderr[-2000:])
+        self.start()
+        deadline = time.monotonic() + 30
+        last = ''
+        while time.monotonic() < deadline:
+            try:
+                last = _mysql_exec(self.socket, 'SELECT 1')
+                break
+            except Exception as exc:
+                last = str(exc)
+                time.sleep(0.2)
+        else:
+            raise RuntimeError(f'mariadb did not accept connections: {last}')
+        _mysql_exec(
+            self.socket,
+            (
+                f"CREATE DATABASE IF NOT EXISTS {self.database};"
+                f"CREATE USER IF NOT EXISTS '{self.user}'@'127.0.0.1' "
+                f"IDENTIFIED BY '{self.password}';"
+                f"GRANT ALL ON {self.database}.* TO '{self.user}'@'127.0.0.1';"
+                "FLUSH PRIVILEGES;"
+            ),
+        )
+
+    def start(self) -> None:
+        if self.proc is not None and self.proc.poll() is None:
+            return
+        err = self.errlog.open('a', encoding='utf-8')
+        try:
+            self.proc = subprocess.Popen(
+                [
+                    'mariadbd',
+                    '--no-defaults',
+                    f'--datadir={self.datadir}',
+                    f'--socket={self.socket}',
+                    f'--port={self.port}',
+                    '--bind-address=127.0.0.1',
+                    f'--pid-file={self.pidfile}',
+                    '--user=ubuntu',
+                ],
+                stdout=err,
+                stderr=err,
+            )
+        finally:
+            err.close()
+
+    def stop(self) -> None:
+        if self.proc is None or self.proc.poll() is not None:
+            self.proc = None
+            return
+        self.proc.terminate()
+        try:
+            self.proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait(timeout=10)
+        self.proc = None
+
+    def user_threads(self) -> int:
+        raw = _mysql_exec(
+            self.socket,
+            (
+                "SELECT COUNT(*) FROM information_schema.PROCESSLIST "
+                f"WHERE USER = '{self.user}'"
+            ),
+        )
+        return int(raw or '0')
+
+    def version(self) -> str:
+        return _mysql_exec(self.socket, 'SELECT VERSION()')
+
+    def conf_file(self, path: Path) -> None:
+        cfg = configparser.ConfigParser()
+        cfg['db'] = {
+            'db_host': '127.0.0.1',
+            'db_user': self.user,
+            'db_pass': self.password,
+            'db_name': self.database,
+            'db_port': str(self.port),
+        }
+        with path.open('w', encoding='utf-8') as fh:
+            cfg.write(fh)
+
+    def cleanup(self) -> None:
+        self.stop()
+
+
+class LiveMariaDbOutageTests(unittest.TestCase):
+    """Real mysqld stop/start. Skipped only when the server cannot be prepared."""
+
+    lab: Optional[TemporaryMariaDb] = None
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mpd = _load_daemon()
+        if not Path('/usr/sbin/mariadbd').is_file():
+            raise unittest.SkipTest('mariadbd binary not installed')
+        try:
+            cls.lab = TemporaryMariaDb()
+            cls.lab.install_and_start()
+        except Exception as exc:
+            if cls.lab is not None:
+                cls.lab.cleanup()
+            raise unittest.SkipTest(f'temporary MariaDB unavailable: {exc}') from exc
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if cls.lab is not None:
+            cls.lab.cleanup()
+
+    def test_live_outage_recovery_and_no_connection_leak(self) -> None:
+        assert self.lab is not None
+        lab = self.lab
+        print(f'\nLIVE MariaDB version: {lab.version()}', flush=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / 'db.conf'
+            lab.conf_file(conf)
+            handler = CountingHandler()
+            log = logging.getLogger(self.mpd.logger.name)
+            log.addHandler(handler)
+            log.setLevel(logging.ERROR)
+            db = self.mpd.Database(str(conf))
+            try:
+                conn = db.get_connection()
+                cur = conn.cursor()
+                cur.execute('SELECT 1')
+                self.assertEqual(cur.fetchone()[0], 1)
+                cur.close()
+                conn.close()
+                baseline = lab.user_threads()
+                print(f'LIVE threads after normal use: {baseline}', flush=True)
+                self.assertGreater(baseline, 0)
+                self.assertLessEqual(baseline, self.mpd.DB_POOL_SIZE + 1)
+
+                held = db.get_connection()
+                lab.stop()
+                outage_sec = float(os.environ.get('ISSUE200_OUTAGE_SEC', '180'))
+                errors_before = len(handler.records)
+                started = time.monotonic()
+                calls = 0
+                slowest = 0.0
+                while time.monotonic() - started < outage_sec:
+                    t0 = time.monotonic()
+                    with self.assertRaises(self.mpd.DatabaseUnavailable):
+                        db.get_connection()
+                    slowest = max(slowest, time.monotonic() - t0)
+                    calls += 1
+                    time.sleep(0.05)
+                elapsed = time.monotonic() - started
+                outage_logs = len(handler.records) - errors_before
+                print(
+                    f'LIVE outage {elapsed:.1f}s calls={calls} '
+                    f'error_logs={outage_logs} slowest_call={slowest:.2f}s',
+                    flush=True,
+                )
+                self.assertGreater(calls, 50)
+                self.assertLess(slowest, self.mpd.DB_CONNECT_TIMEOUT_SEC + 5)
+                self.assertLessEqual(outage_logs, 12)
+
+                try:
+                    held.close()
+                except Exception:
+                    pass
+                lab.start()
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline:
+                    try:
+                        if _mysql_exec(lab.socket, 'SELECT 1') == '1':
+                            break
+                    except Exception:
+                        time.sleep(0.2)
+                recover_t0 = time.monotonic()
+                recovered = None
+                deadline = time.monotonic() + 45
+                while time.monotonic() < deadline:
+                    try:
+                        recovered = db.get_connection()
+                        break
+                    except self.mpd.DatabaseUnavailable:
+                        time.sleep(0.2)
+                recover_s = time.monotonic() - recover_t0
+                print(f'LIVE recover_seconds={recover_s:.2f}', flush=True)
+                self.assertIsNotNone(recovered)
+                assert recovered is not None
+                cur = recovered.cursor()
+                cur.execute('SELECT 1')
+                self.assertEqual(cur.fetchone()[0], 1)
+                cur.close()
+                recovered.close()
+                self.assertLess(recover_s, 40.0)
+
+                for cycle in range(3):
+                    lab.stop()
+                    with self.assertRaises(self.mpd.DatabaseUnavailable):
+                        db.get_connection()
+                    lab.start()
+                    deadline = time.monotonic() + 20
+                    while time.monotonic() < deadline:
+                        try:
+                            _mysql_exec(lab.socket, 'SELECT 1')
+                            break
+                        except Exception:
+                            time.sleep(0.2)
+                    deadline = time.monotonic() + 45
+                    conn = None
+                    while time.monotonic() < deadline:
+                        try:
+                            conn = db.get_connection()
+                            break
+                        except self.mpd.DatabaseUnavailable:
+                            time.sleep(0.2)
+                    self.assertIsNotNone(conn, f'cycle {cycle} did not recover')
+                    assert conn is not None
+                    conn.close()
+                    db._reap_retired_pools_locked()
+                threads_after = lab.user_threads()
+                print(f'LIVE threads after 3 stop/start cycles: {threads_after}', flush=True)
+                self.assertLessEqual(threads_after, self.mpd.DB_POOL_SIZE + 2)
+                self.assertGreater(threads_after, 0)
+            finally:
+                log.removeHandler(handler)
+                with db._pool_lock:
+                    db._discard_pool_locked()
+                    db._reap_retired_pools_locked()
 
 
 if __name__ == '__main__':

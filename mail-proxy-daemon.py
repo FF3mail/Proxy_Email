@@ -139,6 +139,10 @@ DB_WRITE_TIMEOUT_SEC = 30
 DB_OUTAGE_BACKOFF_INITIAL_SEC = 1.0
 DB_OUTAGE_BACKOFF_MAX_SEC = 30.0
 DB_OUTAGE_LOG_INTERVAL_SEC = 60.0
+# Bound RepeatLogLimiter keys (exception text must not grow the map forever).
+DB_LOG_LIMITER_MAX_KEYS = 256
+# Retired pools kept so a later sweep can close connections returned after discard.
+DB_RETIRED_POOL_KEEP = 16
 # DEV-56 option C: SET STATEMENT max_statement_time on supervisor + ImapPoller SELECTs.
 # See supervisor_db.py (never SET SESSION — shared pool serves workers).
 # Директория для временных файлов демона
@@ -310,9 +314,11 @@ class RepeatLogLimiter:
         self,
         min_interval_sec: float = DB_OUTAGE_LOG_INTERVAL_SEC,
         clock=time.monotonic,
+        max_keys: int = DB_LOG_LIMITER_MAX_KEYS,
     ):
         self._min_interval_sec = float(min_interval_sec)
         self._clock = clock
+        self._max_keys = int(max_keys)
         self._lock = threading.Lock()
         self._state: Dict[str, tuple] = {}
 
@@ -321,9 +327,12 @@ class RepeatLogLimiter:
         with self._lock:
             now = float(self._clock())
             last, suppressed = self._state.get(key, (0.0, 0))
-            if last > 0.0 and (now - last) < self._min_interval_sec:
+            if key in self._state and (now - last) < self._min_interval_sec:
                 self._state[key] = (last, suppressed + 1)
                 return False, suppressed + 1
+            if key not in self._state and len(self._state) >= self._max_keys:
+                oldest = min(self._state, key=lambda item: self._state[item][0])
+                del self._state[oldest]
             self._state[key] = (now, 0)
             return True, suppressed
 
@@ -352,6 +361,7 @@ class Database:
         self._error_limiter = RepeatLogLimiter(
             DB_OUTAGE_LOG_INTERVAL_SEC, clock=clock
         )
+        self._retired_pools: List[Any] = []
         try:
             with self._pool_lock:
                 self._create_pool_locked()
@@ -405,8 +415,83 @@ class Database:
             self._log_outage('pool_create', exc)
             raise DatabaseUnavailable(str(exc)) from exc
 
+    def _pool_is_exhausted(self, exc: BaseException) -> bool:
+        """True only for an immediate pool-queue miss, not a dead server.
+
+        mysql-connector MySQLConnectionPool.get_connection uses
+        Queue.get(block=False) and raises PoolError
+        "Failed getting connection; pool exhausted" with no wait
+        (pooling.py). That pool is still healthy: do not discard it.
+        """
+        if not isinstance(exc, pooling.PoolError):
+            return False
+        return 'pool exhausted' in str(exc).lower()
+
+    def _reap_retired_pools_locked(self) -> None:
+        """Close idle sockets on discarded pools. Checked-out conns stay open.
+
+        Uses MySQLConnectionPool._remove_connections when the installed
+        connector provides it (pooling.py). That method only disconnects
+        connections still sitting in the pool queue. A connection that is
+        checked out returns to the old pool object on close(); the next
+        sweep closes it. Missing API is ignored.
+        """
+        if not self._retired_pools:
+            return
+        still: List[Any] = []
+        for pool in self._retired_pools:
+            remover = getattr(pool, '_remove_connections', None)
+            if callable(remover):
+                try:
+                    remover()
+                except Exception:
+                    logger.debug('retired MariaDB pool cleanup failed', exc_info=True)
+            still.append(pool)
+        if len(still) > DB_RETIRED_POOL_KEEP:
+            still = still[-DB_RETIRED_POOL_KEEP:]
+        self._retired_pools = still
+
     def _discard_pool_locked(self) -> None:
+        pool = self._pool
         self._pool = None
+        if pool is not None:
+            self._retired_pools.append(pool)
+        self._reap_retired_pools_locked()
+
+    def _checkout(self, pool: Any, where: str) -> Any:
+        """Take one pooled connection.
+
+        Pool exhaustion raises DatabaseUnavailable and leaves the pool in
+        place (callers already fail closed and retry on their own cadence;
+        no extra wait, so a stop_event still ends loops on the next check).
+        Network errors discard this pool object and try one replacement.
+        """
+        try:
+            return pool.get_connection()
+        except Exception as exc:
+            if self._pool_is_exhausted(exc):
+                self._log_outage('pool_exhausted', exc)
+                raise DatabaseUnavailable('MariaDB pool exhausted') from exc
+            with self._pool_lock:
+                if self._pool is pool:
+                    self._discard_pool_locked()
+                try:
+                    self._create_pool_locked()
+                except DatabaseUnavailable:
+                    self._log_outage(where, exc)
+                    raise DatabaseUnavailable(str(exc)) from exc
+                replacement = self._pool
+            try:
+                return replacement.get_connection()
+            except Exception as exc2:
+                if self._pool_is_exhausted(exc2):
+                    self._log_outage('pool_exhausted', exc2)
+                    raise DatabaseUnavailable('MariaDB pool exhausted') from exc2
+                with self._pool_lock:
+                    if self._pool is replacement:
+                        self._discard_pool_locked()
+                self._log_outage(where, exc2)
+                raise DatabaseUnavailable(str(exc2)) from exc2
 
     def _ping_connection(self, conn: Any) -> None:
         if hasattr(conn, 'is_connected') and not conn.is_connected():
@@ -447,34 +532,19 @@ class Database:
         """Return a live pooled connection or raise DatabaseUnavailable.
 
         Never busy-waits: backoff is a timestamp gate. Dead connections are
-        replaced; a broken pool is discarded and recreated.
+        replaced; a broken pool is discarded and recreated. A pool that is
+        only exhausted is not discarded and is not waited on.
         """
         with self._pool_lock:
+            self._reap_retired_pools_locked()
             self._create_pool_locked()
             pool = self._pool
-        try:
-            conn = pool.get_connection()
-        except Exception as exc:
-            with self._pool_lock:
-                if self._pool is pool:
-                    self._discard_pool_locked()
-                try:
-                    self._create_pool_locked()
-                except DatabaseUnavailable:
-                    self._log_outage('get_connection', exc)
-                    raise
-                pool = self._pool
-            try:
-                conn = pool.get_connection()
-            except Exception as exc2:
-                with self._pool_lock:
-                    if self._pool is pool:
-                        self._discard_pool_locked()
-                self._log_outage('get_connection', exc2)
-                raise DatabaseUnavailable(str(exc2)) from exc2
+        conn = self._checkout(pool, 'get_connection')
         try:
             self._ping_connection(conn)
             return conn
+        except DatabaseUnavailable:
+            raise
         except Exception as exc:
             try:
                 conn.close()
@@ -490,9 +560,11 @@ class Database:
                     raise
                 pool = self._pool
             try:
-                conn = pool.get_connection()
+                conn = self._checkout(pool, 'ping')
                 self._ping_connection(conn)
                 return conn
+            except DatabaseUnavailable:
+                raise
             except Exception as exc2:
                 try:
                     conn.close()
