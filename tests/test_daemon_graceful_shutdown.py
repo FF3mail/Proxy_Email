@@ -891,6 +891,64 @@ class ImapPollerShutdownDbTests(unittest.TestCase):
         self.assertIn('SET STATEMENT max_statement_time=', sql)
         self.assertIn('FROM referents WHERE active = 1', sql)
 
+    def test_account_select_is_capped_and_reuses_working_predicate(self) -> None:
+        from relationship_lookup import RELATIONSHIP_WORKING_PREDICATE
+
+        poller, daemon, stop = self._make_poller()
+        conn = MagicMock()
+        cursor = MagicMock()
+        cursor.fetchall.return_value = []
+        conn.cursor.return_value = cursor
+        poller._db = MagicMock()
+        poller._db.get_connection.return_value = conn
+
+        poller._load_accounts_for_referent(7)
+
+        sql, params = cursor.execute.call_args[0]
+        self.assertIn('SET STATEMENT max_statement_time=', sql)
+        self.assertNotIn('SET SESSION', sql)
+        self.assertIn('LEFT JOIN clients c ON c.external_account_id = ea.id', sql)
+        self.assertIn('WHEN c.id IS NULL', sql)
+        for predicate_line in RELATIONSHIP_WORKING_PREDICATE.splitlines():
+            predicate_line = predicate_line.strip()
+            if predicate_line:
+                self.assertIn(predicate_line, sql)
+        self.assertEqual(params, (7,))
+
+    def test_account_select_skips_sql_after_shutdown_signal(self) -> None:
+        poller, daemon, stop = self._make_poller()
+        daemon._shutdown_signaled_mono = time.monotonic()
+        poller._db = MagicMock()
+
+        self.assertEqual(poller._load_accounts_for_referent(7), [])
+        poller._db.get_connection.assert_not_called()
+
+    def test_account_select_1969_rolls_back_without_retry(self) -> None:
+        import mysql.connector
+
+        poller, daemon, stop = self._make_poller()
+        conn = MagicMock()
+        cursor = MagicMock()
+        err = mysql.connector.Error()
+        err.errno = self.MARIADB_ER
+        cursor.execute.side_effect = err
+        conn.cursor.return_value = cursor
+        poller._db = MagicMock()
+        poller._db.get_connection.return_value = conn
+
+        with self.assertLogs('mail-proxy', level='WARNING') as logs:
+            accounts = poller._load_accounts_for_referent(7)
+
+        self.assertEqual(accounts, [])
+        self.assertEqual(cursor.execute.call_count, 1)
+        conn.rollback.assert_called_once()
+        self.assertTrue(
+            any(
+                'ImapPoller account list hit max_statement_time' in message
+                for message in logs.output
+            )
+        )
+
     def test_poller_1969_no_retry_returns_empty(self) -> None:
         import mysql.connector
         from supervisor_db import release_mysql_connection

@@ -289,8 +289,10 @@ def finalize_inbound_process_result(
             source_message_id=source_message_id,
         )
     if plan.skip_reason in (SKIP_NO_RELATIONSHIP, SKIP_RELATIONSHIP_INACTIVE):
-        # Caller should journal+dispose; if finalize reached without dispose flag,
-        # fail closed (do not mark Seen alone — that was pre-79.2 behaviour).
+        # no_match: caller journals and sets dispose_imap=True.
+        # inactive: caller leaves the message untouched (no journal, no IMAP
+        # delete, no Seen). If finalize is reached without the dispose flag,
+        # fail closed — do not mark Seen.
         return InboundProcessResult(
             mark_imap_seen=False,
             local_delivered=False,

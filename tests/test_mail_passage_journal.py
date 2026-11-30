@@ -222,6 +222,17 @@ class RelationshipDisposePlanTest(unittest.TestCase):
             'relationship_inactive',
         )
 
+    def test_inactive_reason_code_unchanged_but_distinct_from_no_match(self) -> None:
+        """DAT-13 still lists relationship_inactive; daemon must not journal it (#198)."""
+        self.assertEqual(
+            disposal_reason_for_skip(SKIP_RELATIONSHIP_INACTIVE),
+            'relationship_inactive',
+        )
+        self.assertNotEqual(
+            disposal_reason_for_skip(SKIP_NO_RELATIONSHIP),
+            disposal_reason_for_skip(SKIP_RELATIONSHIP_INACTIVE),
+        )
+
     def test_inbound_inactive_skip(self) -> None:
         def classify(_a, _s):
             return RelationshipClassifyResult(

@@ -59,7 +59,9 @@ _RELATIONSHIP_SELECT = """
 """
 
 # PROMPT-53 §9 — valid ClientRelationship predicate (routing-eligible rows only).
-_VALID_RELATIONSHIP_WHERE = """
+# Public so ImapPoller can apply the exact same working-relationship definition
+# inside its existing capped account SELECT (ACT-3 / ACT-6).
+RELATIONSHIP_WORKING_PREDICATE = """
     c.active = 1
     AND ea.active = 1
     AND r.active = 1
@@ -70,6 +72,9 @@ _VALID_RELATIONSHIP_WHERE = """
     AND c.local_client_maildir IS NOT NULL AND c.local_client_maildir <> ''
     AND ea.referent_id = c.referent_id
 """
+
+# Backward-compatible internal name for the lookup queries below.
+_VALID_RELATIONSHIP_WHERE = RELATIONSHIP_WORKING_PREDICATE
 
 
 class DatabaseConnectionProvider(Protocol):
@@ -422,6 +427,25 @@ class RelationshipLookup:
             referent_id=int(referent_id),
             max_statement_time=max_statement_time,
         )
+
+    def relationship_is_working(self, relationship_id: int) -> bool:
+        """
+        True iff this relationship would be selected by list_poll_targets /
+        list_watch_targets (same _VALID_RELATIONSHIP_WHERE predicate: client,
+        external account, and referent all active, plus completeness).
+        """
+        dto = self._fetch_one(
+            f"""
+            {_RELATIONSHIP_SELECT}
+            FROM clients c
+            JOIN external_accounts ea ON ea.id = c.external_account_id
+            JOIN referents r ON r.id = c.referent_id
+            WHERE c.id = %s
+              AND {_VALID_RELATIONSHIP_WHERE}
+            """,
+            (int(relationship_id),),
+        )
+        return dto is not None
 
     def _fetch_one(
         self, sql: str, params: tuple
