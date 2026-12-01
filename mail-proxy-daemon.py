@@ -60,10 +60,13 @@ from relationship_routing import (
     OutboundWatchMode,
     SKIP_NO_RELATIONSHIP,
     SKIP_RELATIONSHIP_INACTIVE,
+    account_dict_from_relationship,
     disposal_reason_for_skip,
+    extract_header_email_addresses,
     extract_message_from_address,
     extract_outbound_identity_from_message,
     finalize_inbound_process_result,
+    outbound_local_pair_matches,
     parse_inbound_routing_mode,
     parse_outbound_routing_mode,
     parse_outbound_watch_mode,
@@ -143,6 +146,8 @@ DB_OUTAGE_LOG_INTERVAL_SEC = 60.0
 DB_LOG_LIMITER_MAX_KEYS = 256
 # Retired pools kept so a later sweep can close connections returned after discard.
 DB_RETIRED_POOL_KEEP = 16
+# OUT-2 / issue #204: one mismatch log per relationship+filename (supervisor rescans).
+OUTBOUND_PAIR_MISMATCH_LOG_INTERVAL_SEC = 3600.0
 # DEV-56 option C: SET STATEMENT max_statement_time on supervisor + ImapPoller SELECTs.
 # See supervisor_db.py (never SET SESSION — shared pool serves workers).
 # Директория для временных файлов демона
@@ -338,6 +343,9 @@ class RepeatLogLimiter:
 
 
 _DB_LOOP_LOG = RepeatLogLimiter()
+_OUTBOUND_PAIR_MISMATCH_LOG = RepeatLogLimiter(
+    min_interval_sec=OUTBOUND_PAIR_MISMATCH_LOG_INTERVAL_SEC,
+)
 
 
 def log_db_loop_error(log_fn, key: str, msg: str, *args: Any) -> None:
@@ -587,12 +595,20 @@ class ImapTask:
         self.account = account
 class SmtpTask:
     """Задача отправки исходящего письма через внешний SMTP."""
-    def __init__(self, referent_data: Dict[str, Any], account: Dict[str, Any],
-                 recipients: List[str], file_path: Path):
+    def __init__(
+        self,
+        referent_data: Dict[str, Any],
+        account: Dict[str, Any],
+        recipients: List[str],
+        file_path: Path,
+        relationship_id: Optional[int] = None,
+    ):
         self.referent_data = referent_data
         self.account = account
         self.recipients = recipients
         self.file_path = file_path
+        # Directory-bound relationship (OUT-2); None = quarantined referent path.
+        self.relationship_id = relationship_id
 # =============================================================================
 # Общая логика работы с почтой — вынесена из воркер-потока в отдельный класс
 # =============================================================================
@@ -626,6 +642,35 @@ class MailHandler:
             'direction=%s relationship_id=%s%s',
             direction,
             relationship_id if relationship_id is not None else '(none)',
+            extra,
+        )
+
+    def _log_outbound_pair_mismatch(
+        self,
+        *,
+        relationship_id: int,
+        file_path: Path,
+        from_address: str,
+        to_addresses: List[str],
+        expected_from: str,
+        expected_to: str,
+    ) -> None:
+        """One INFO line per file while it remains (OUT-2 / ACC-59 variant A)."""
+        key = f'{int(relationship_id)}:{file_path.name}'
+        should, suppressed = _OUTBOUND_PAIR_MISMATCH_LOG.allow(key)
+        if not should:
+            return
+        extra = f' (repeated {suppressed} times)' if suppressed else ''
+        logger.info(
+            '[OUTBOUND_PAIR] left in place, From/To mismatch '
+            'relationship_id=%s file=%s from=%s to=%s '
+            'expected_from=%s expected_to=%s%s',
+            relationship_id,
+            file_path.name,
+            from_address or '(empty)',
+            ','.join(to_addresses) if to_addresses else '(empty)',
+            expected_from or '(empty)',
+            expected_to or '(empty)',
             extra,
         )
 
@@ -1679,6 +1724,7 @@ class MailHandler:
             )
             return False
         from_address = extract_outbound_identity_from_message(msg)
+        to_addresses = extract_header_email_addresses(msg, 'To')
         source_message_id = None
         try:
             source_message_id = str(msg.get('Message-ID') or '') or None
@@ -1692,8 +1738,17 @@ class MailHandler:
         except Exception:
             pass
 
+        directory_bound = task.relationship_id is not None
         try:
-            classified = self._relationship_lookup.classify_outbound(from_address)
+            if directory_bound:
+                classified = self._relationship_lookup.classify_outbound_by_id(
+                    int(task.relationship_id)
+                )
+            else:
+                # Quarantined referent-level path: historical From lookup (DEV-1).
+                classified = self._relationship_lookup.classify_outbound(
+                    from_address
+                )
         except Exception as exc:
             logger.error(
                 '[MESSAGE_REBUILD] outbound_lookup_failed file=%s err=%s',
@@ -1712,7 +1767,16 @@ class MailHandler:
             return False
 
         if classified.status == STATUS_NO_MATCH:
-            # Race: relationship gone between enqueue and send.
+            if directory_bound:
+                # Missing/incomplete directory relationship: fail closed, leave file.
+                logger.error(
+                    '[OUTBOUND_ROUTING] send stage: relationship_id=%s missing '
+                    'or incomplete — leave in place file=%s',
+                    task.relationship_id,
+                    file_path.name,
+                )
+                return False
+            # Race: From-based relationship gone between enqueue and send.
             reason = 'no_relationship'
             try:
                 journal_id = journal_disposed(
@@ -1755,6 +1819,22 @@ class MailHandler:
                 '[MESSAGE_REBUILD] outbound_missing_dto file=%s identity=%s',
                 file_path.name,
                 from_address or '(empty)',
+            )
+            return False
+
+        if directory_bound and not outbound_local_pair_matches(
+            local_referent_email=dto.local_referent_email,
+            local_client_email=dto.local_client_email,
+            from_address=from_address,
+            to_addresses=to_addresses,
+        ):
+            self._log_outbound_pair_mismatch(
+                relationship_id=int(dto.relationship_id),
+                file_path=file_path,
+                from_address=from_address,
+                to_addresses=to_addresses,
+                expected_from=dto.local_referent_email,
+                expected_to=dto.local_client_email,
             )
             return False
 
@@ -2477,6 +2557,7 @@ class MaildirHandler(FileSystemEventHandler):
                 relationship_lookup=self._relationship_lookup,
                 smtp_queue=self._smtp_queue,
                 source=source,
+                relationship_id=self.relationship_id,
             )
         except Exception as exc:
             log_db_loop_error(
@@ -2859,8 +2940,14 @@ class ProxyDaemon:
         relationship_lookup: RelationshipLookup,
         smtp_queue: queue.Queue,
         source: str,
+        relationship_id: Optional[int] = None,
     ) -> None:
-        """Parse outbound message, plan account routing, enqueue SmtpTask if allowed."""
+        """Parse outbound message, plan account routing, enqueue SmtpTask if allowed.
+
+        When relationship_id is set (watchdog/backlog on local_client_maildir),
+        the relationship comes from the directory and OUT-2 From/To pair is
+        checked. Pair mismatch leaves the file in place (no journal/notify/unlink).
+        """
         if self._stop_event.is_set():
             return
         try:
@@ -2876,11 +2963,98 @@ class ProxyDaemon:
         cc_header = msg.get('Cc', '')
         all_rcpts = email.utils.getaddresses([to_header, cc_header])
         recipients = [addr for _, addr in all_rcpts if addr]
+        from_address = extract_outbound_identity_from_message(msg)
+        to_addresses = extract_header_email_addresses(msg, 'To')
+
+        if relationship_id is not None:
+            try:
+                classified = relationship_lookup.classify_outbound_by_id(
+                    int(relationship_id)
+                )
+            except Exception as exc:
+                logger.warning(
+                    '[OUTBOUND_ROUTING] %s referent=%s file=%s '
+                    'relationship_id=%s lookup_error=%s — not enqueued (retryable)',
+                    source,
+                    referent_data['id'],
+                    file_path.name,
+                    relationship_id,
+                    exc,
+                )
+                return
+
+            if classified.status == STATUS_INACTIVE:
+                self._mail_handler._log_left_in_place_inactive(
+                    direction='outbound',
+                    relationship_id=classified.relationship_id,
+                    referent=referent_data['id'],
+                    file=file_path.name,
+                )
+                return
+
+            if classified.status == STATUS_NO_MATCH or classified.dto is None:
+                logger.warning(
+                    '[OUTBOUND_ROUTING] %s referent=%s file=%s '
+                    'relationship_id=%s missing or incomplete — leave in place',
+                    source,
+                    referent_data['id'],
+                    file_path.name,
+                    relationship_id,
+                )
+                return
+
+            dto = classified.dto
+            if not outbound_local_pair_matches(
+                local_referent_email=dto.local_referent_email,
+                local_client_email=dto.local_client_email,
+                from_address=from_address,
+                to_addresses=to_addresses,
+            ):
+                self._mail_handler._log_outbound_pair_mismatch(
+                    relationship_id=int(dto.relationship_id),
+                    file_path=file_path,
+                    from_address=from_address,
+                    to_addresses=to_addresses,
+                    expected_from=dto.local_referent_email,
+                    expected_to=dto.local_client_email,
+                )
+                return
+
+            account = account_dict_from_relationship(dto)
+            logger.info(
+                '[OUTBOUND_ROUTING] relationship_live referent=%s file=%s '
+                'from=%s relationship_id=%s external_account_id=%s',
+                referent_data['id'],
+                file_path.name,
+                from_address or '(empty)',
+                dto.relationship_id,
+                dto.external_account_id,
+            )
+            task = SmtpTask(
+                referent_data=referent_data,
+                account=account,
+                recipients=recipients or [dto.external_client_email],
+                file_path=file_path,
+                relationship_id=int(dto.relationship_id),
+            )
+            if not self._reserve_outgoing_file(file_path):
+                return
+            try:
+                smtp_queue.put_nowait(task)
+            except queue.Full:
+                self._release_outgoing_file(file_path)
+                logger.warning(
+                    f"SMTP task queue full, file {file_path.name} "
+                    f"will be picked up on next scan cycle"
+                )
+            return
+
+        # Quarantined referent-level path: historical From==local_client_email
+        # lookup (DEV-1). Relationship watches always pass relationship_id.
         if not recipients:
             logger.warning(f"No recipients in {file_path.name}, skipping")
             return
 
-        from_address = extract_outbound_identity_from_message(msg)
         plan = plan_outbound_delivery(
             classify_outbound=relationship_lookup.classify_outbound,
             from_address=from_address,
@@ -2992,6 +3166,7 @@ class ProxyDaemon:
             account=plan.account,
             recipients=recipients,
             file_path=file_path,
+            relationship_id=plan.relationship_id,
         )
 
         if not self._reserve_outgoing_file(file_path):
@@ -3071,6 +3246,7 @@ class ProxyDaemon:
                         relationship_lookup=self._mail_handler._relationship_lookup,
                         smtp_queue=self._smtp_task_queue,
                         source='backlog_relationship',
+                        relationship_id=relationship_id,
                     )
                 except queue.Full:
                     logger.warning(

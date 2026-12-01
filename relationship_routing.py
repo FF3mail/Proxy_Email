@@ -342,6 +342,38 @@ def extract_outbound_identity_from_message(msg: Any) -> str:
     return extract_message_from_address(msg)
 
 
+def extract_header_email_addresses(msg: Any, header_name: str) -> List[str]:
+    """Address-only list from one header (display names ignored)."""
+    try:
+        raw = msg.get(header_name, '') or ''
+    except Exception:
+        raw = ''
+    return [addr for _, addr in email.utils.getaddresses([raw]) if addr]
+
+
+def outbound_local_pair_matches(
+    *,
+    local_referent_email: str,
+    local_client_email: str,
+    from_address: str,
+    to_addresses: List[str],
+) -> bool:
+    """
+    OUT-2 pair rule (issue #204): From == local_referent_email and To contains
+    local_client_email. Comparison is address-only, case-insensitive.
+    Extra To/Cc/Bcc addresses do not affect the decision.
+    """
+    from_n = normalize_email(from_address or '')
+    ref_n = normalize_email(local_referent_email or '')
+    client_n = normalize_email(local_client_email or '')
+    if not from_n or not ref_n or not client_n:
+        return False
+    if from_n != ref_n:
+        return False
+    to_norm = {normalize_email(addr) for addr in to_addresses if addr}
+    return client_n in to_norm
+
+
 def account_dict_from_relationship(dto: ClientRelationshipDTO) -> Dict[str, Any]:
     return dict(dto.account)
 

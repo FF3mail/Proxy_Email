@@ -184,7 +184,12 @@ class Issue198DaemonInactiveTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.mpd = _load_daemon()
 
-    def _handler(self, classify_inbound=None, classify_outbound=None):
+    def _handler(
+        self,
+        classify_inbound=None,
+        classify_outbound=None,
+        classify_outbound_by_id=None,
+    ):
         handler = self.mpd.MailHandler(MagicMock(), MagicMock())
         journal = MagicMock()
         journal.write = MagicMock(return_value=1)
@@ -200,6 +205,16 @@ class Issue198DaemonInactiveTests(unittest.TestCase):
             side_effect=classify_outbound
             if callable(classify_outbound)
             else (lambda *_a, **_k: classify_outbound)
+        )
+        by_id = (
+            classify_outbound_by_id
+            if classify_outbound_by_id is not None
+            else classify_outbound
+        )
+        handler._relationship_lookup.classify_outbound_by_id = MagicMock(
+            side_effect=by_id
+            if callable(by_id)
+            else (lambda *_a, **_k: by_id)
         )
         handler._relationship_lookup.relationship_is_working = MagicMock(
             return_value=True
@@ -255,8 +270,8 @@ class Issue198DaemonInactiveTests(unittest.TestCase):
                 maildir_new,
                 'curmsg',
                 _eml_bytes(
-                    from_addr='clientloc1@testvps.loc',
-                    to_addr='ext@example.test',
+                    from_addr='refloc1@testvps.loc',
+                    to_addr='clientloc1@testvps.loc',
                 ),
             )
             handler, journal = self._handler(classify_outbound=_inactive_result())
@@ -273,6 +288,7 @@ class Issue198DaemonInactiveTests(unittest.TestCase):
                 relationship_lookup=handler._relationship_lookup,
                 smtp_queue=smtp_queue,
                 source='backlog_relationship',
+                relationship_id=5,
             )
             self.assertTrue(mail_path.exists())
             self.assertTrue(smtp_queue.empty())
@@ -285,8 +301,8 @@ class Issue198DaemonInactiveTests(unittest.TestCase):
                 Path(tmp),
                 'queued',
                 _eml_bytes(
-                    from_addr='clientloc1@testvps.loc',
-                    to_addr='ext@example.test',
+                    from_addr='refloc1@testvps.loc',
+                    to_addr='clientloc1@testvps.loc',
                 ),
             )
             handler, journal = self._handler(classify_outbound=_inactive_result())
@@ -298,6 +314,7 @@ class Issue198DaemonInactiveTests(unittest.TestCase):
                     account=_dto().account,
                     recipients=['ext@example.test'],
                     file_path=mail_path,
+                    relationship_id=5,
                 )
                 ok = handler.send_via_external_smtp(task)
             self.assertFalse(ok)
@@ -328,8 +345,8 @@ class Issue198DaemonInactiveTests(unittest.TestCase):
                 maildir_new,
                 'outmsg',
                 _eml_bytes(
-                    from_addr='clientloc1@testvps.loc',
-                    to_addr='ext@example.test',
+                    from_addr='refloc1@testvps.loc',
+                    to_addr='clientloc1@testvps.loc',
                 ),
             )
             handler, journal = self._handler(
@@ -360,6 +377,7 @@ class Issue198DaemonInactiveTests(unittest.TestCase):
                 relationship_lookup=handler._relationship_lookup,
                 smtp_queue=smtp_queue,
                 source='backlog_relationship',
+                relationship_id=dto.relationship_id,
             )
             self.assertTrue(out_path.exists())
             self.assertTrue(smtp_queue.empty())
@@ -398,6 +416,7 @@ class Issue198DaemonInactiveTests(unittest.TestCase):
                 relationship_lookup=handler._relationship_lookup,
                 smtp_queue=smtp_queue,
                 source='backlog_relationship',
+                relationship_id=dto.relationship_id,
             )
             self.assertTrue(out_path.exists())
             self.assertFalse(smtp_queue.empty())
@@ -438,17 +457,21 @@ class Issue198DaemonInactiveTests(unittest.TestCase):
             daemon._queued_outgoing_files = set()
             daemon._queued_files_lock = threading.Lock()
             smtp_queue: queue.Queue = queue.Queue()
-            with patch.object(self.mpd, 'maybe_notify_outbound_disposal'):
-                self.mpd.ProxyDaemon._enqueue_outbound_file(
-                    daemon,
-                    referent_data={'id': 1, 'username': 'Test'},
-                    file_path=out_path,
-                    relationship_lookup=handler._relationship_lookup,
-                    smtp_queue=smtp_queue,
-                    source='backlog_relationship',
-                )
-            self.assertFalse(out_path.exists())
-            self.assertIn('no_relationship', _journal_reasons(journal))
+            journal_writes_before = journal.write.call_count
+            # Directory-bound OUT-2 path: missing relationship leaves the file
+            # (no dispose). From-based dispose remains only for relationship_id=None.
+            self.mpd.ProxyDaemon._enqueue_outbound_file(
+                daemon,
+                referent_data={'id': 1, 'username': 'Test'},
+                file_path=out_path,
+                relationship_lookup=handler._relationship_lookup,
+                smtp_queue=smtp_queue,
+                source='backlog_relationship',
+                relationship_id=5,
+            )
+            self.assertTrue(out_path.exists())
+            self.assertTrue(smtp_queue.empty())
+            self.assertEqual(journal.write.call_count, journal_writes_before)
 
     def test_f_bounded_log_one_line_per_message_per_cycle_no_hot_loop(self) -> None:
         source = DAEMON_SOURCE.read_text(encoding='utf-8')
@@ -479,8 +502,8 @@ class Issue198DaemonInactiveTests(unittest.TestCase):
                 maildir_new,
                 'once',
                 _eml_bytes(
-                    from_addr='clientloc1@testvps.loc',
-                    to_addr='ext@example.test',
+                    from_addr='refloc1@testvps.loc',
+                    to_addr='clientloc1@testvps.loc',
                 ),
             )
             handler_out, journal_out = self._handler(
@@ -502,6 +525,7 @@ class Issue198DaemonInactiveTests(unittest.TestCase):
                         relationship_lookup=handler_out._relationship_lookup,
                         smtp_queue=smtp_queue,
                         source='backlog_relationship',
+                        relationship_id=5,
                     )
             matching_out = [
                 line for line in cm_out.output if LEFT_IN_PLACE_PHRASE in line
