@@ -135,6 +135,14 @@ DB_POOL_SIZE = 12
 DB_CONNECT_TIMEOUT_SEC = 10
 DB_READ_TIMEOUT_SEC = 30
 DB_WRITE_TIMEOUT_SEC = 30
+# NFR-7 / ACC-103: bounded reconnect backoff and identical-error log interval.
+DB_OUTAGE_BACKOFF_INITIAL_SEC = 1.0
+DB_OUTAGE_BACKOFF_MAX_SEC = 30.0
+DB_OUTAGE_LOG_INTERVAL_SEC = 60.0
+# Bound RepeatLogLimiter keys (exception text must not grow the map forever).
+DB_LOG_LIMITER_MAX_KEYS = 256
+# Retired pools kept so a later sweep can close connections returned after discard.
+DB_RETIRED_POOL_KEEP = 16
 # DEV-56 option C: SET STATEMENT max_statement_time on supervisor + ImapPoller SELECTs.
 # See supervisor_db.py (never SET SESSION — shared pool serves workers).
 # Директория для временных файлов демона
@@ -295,27 +303,203 @@ class Cryptor:
             logger.error("CBC decryption failed")
             raise ValueError("CBC decryption failed") from exc
 
+class DatabaseUnavailable(mysql.connector.Error):
+    """MariaDB is unreachable. Callers must fail closed and retry later."""
+
+
+class RepeatLogLimiter:
+    """Rate-limit identical log keys; no sleep (callers keep their own cadence)."""
+
+    def __init__(
+        self,
+        min_interval_sec: float = DB_OUTAGE_LOG_INTERVAL_SEC,
+        clock=time.monotonic,
+        max_keys: int = DB_LOG_LIMITER_MAX_KEYS,
+    ):
+        self._min_interval_sec = float(min_interval_sec)
+        self._clock = clock
+        self._max_keys = int(max_keys)
+        self._lock = threading.Lock()
+        self._state: Dict[str, tuple] = {}
+
+    def allow(self, key: str) -> tuple:
+        """Return (should_log, suppressed_count_since_last_emit)."""
+        with self._lock:
+            now = float(self._clock())
+            last, suppressed = self._state.get(key, (0.0, 0))
+            if key in self._state and (now - last) < self._min_interval_sec:
+                self._state[key] = (last, suppressed + 1)
+                return False, suppressed + 1
+            if key not in self._state and len(self._state) >= self._max_keys:
+                oldest = min(self._state, key=lambda item: self._state[item][0])
+                del self._state[oldest]
+            self._state[key] = (now, 0)
+            return True, suppressed
+
+
+_DB_LOOP_LOG = RepeatLogLimiter()
+
+
+def log_db_loop_error(log_fn, key: str, msg: str, *args: Any) -> None:
+    should, suppressed = _DB_LOOP_LOG.allow(key)
+    if not should:
+        return
+    extra = f' (repeated {suppressed} times)' if suppressed else ''
+    log_fn(msg + extra, *args)
+
+
 class Database:
-    """Пул соединений MariaDB."""
-    def __init__(self, conf_file: str = DB_CONF_FILE):
+    """Пул соединений MariaDB с повторным созданием после обрыва (NFR-7)."""
+    def __init__(self, conf_file: str = DB_CONF_FILE, clock=time.monotonic):
         self.conf_file = conf_file
+        self._clock = clock
         self._config = self._load_config()
-        self._pool = pooling.MySQLConnectionPool(
-            pool_name='mail_proxy_pool',
-            pool_size=DB_POOL_SIZE,
-            pool_reset_session=True,
-            host=self._config['host'],
-            user=self._config['user'],
-            password=self._config['password'],
-            database=self._config['database'],
-            port=int(self._config['port']),
-            charset='utf8mb4',
-            collation='utf8mb4_unicode_ci',
-            autocommit=False,
-            connect_timeout=DB_CONNECT_TIMEOUT_SEC,
-            read_timeout=DB_READ_TIMEOUT_SEC,
-            write_timeout=DB_WRITE_TIMEOUT_SEC,
+        self._pool = None
+        self._pool_lock = threading.Lock()
+        self._backoff_sec = DB_OUTAGE_BACKOFF_INITIAL_SEC
+        self._next_attempt_mono = 0.0
+        self._error_limiter = RepeatLogLimiter(
+            DB_OUTAGE_LOG_INTERVAL_SEC, clock=clock
         )
+        self._retired_pools: List[Any] = []
+        try:
+            with self._pool_lock:
+                self._create_pool_locked()
+        except DatabaseUnavailable:
+            pass
+
+    def _pool_kwargs(self) -> Dict[str, Any]:
+        return {
+            'pool_name': 'mail_proxy_pool',
+            'pool_size': DB_POOL_SIZE,
+            'pool_reset_session': True,
+            'host': self._config['host'],
+            'user': self._config['user'],
+            'password': self._config['password'],
+            'database': self._config['database'],
+            'port': int(self._config['port']),
+            'charset': 'utf8mb4',
+            'collation': 'utf8mb4_unicode_ci',
+            'autocommit': False,
+            'connect_timeout': DB_CONNECT_TIMEOUT_SEC,
+            'read_timeout': DB_READ_TIMEOUT_SEC,
+            'write_timeout': DB_WRITE_TIMEOUT_SEC,
+        }
+
+    def _log_outage(self, where: str, exc: BaseException) -> None:
+        key = f'{where}:{type(exc).__name__}:{exc}'
+        should, suppressed = self._error_limiter.allow(key)
+        if not should:
+            return
+        extra = f' (repeated {suppressed} times)' if suppressed else ''
+        logger.error('MariaDB unavailable during %s%s: %s', where, extra, exc)
+
+    def _create_pool_locked(self) -> None:
+        if self._pool is not None:
+            return
+        now = float(self._clock())
+        if now < self._next_attempt_mono:
+            raise DatabaseUnavailable('MariaDB reconnect backoff')
+        try:
+            self._pool = pooling.MySQLConnectionPool(**self._pool_kwargs())
+            self._backoff_sec = DB_OUTAGE_BACKOFF_INITIAL_SEC
+            logger.info('MariaDB connection pool ready')
+        except DatabaseUnavailable:
+            raise
+        except Exception as exc:
+            self._pool = None
+            self._next_attempt_mono = now + self._backoff_sec
+            self._backoff_sec = min(
+                self._backoff_sec * 2.0, DB_OUTAGE_BACKOFF_MAX_SEC
+            )
+            self._log_outage('pool_create', exc)
+            raise DatabaseUnavailable(str(exc)) from exc
+
+    def _pool_is_exhausted(self, exc: BaseException) -> bool:
+        """True only for an immediate pool-queue miss, not a dead server.
+
+        mysql-connector MySQLConnectionPool.get_connection uses
+        Queue.get(block=False) and raises PoolError
+        "Failed getting connection; pool exhausted" with no wait
+        (pooling.py). That pool is still healthy: do not discard it.
+        """
+        if not isinstance(exc, pooling.PoolError):
+            return False
+        return 'pool exhausted' in str(exc).lower()
+
+    def _reap_retired_pools_locked(self) -> None:
+        """Close idle sockets on discarded pools. Checked-out conns stay open.
+
+        Uses MySQLConnectionPool._remove_connections when the installed
+        connector provides it (pooling.py). That method only disconnects
+        connections still sitting in the pool queue. A connection that is
+        checked out returns to the old pool object on close(); the next
+        sweep closes it. Missing API is ignored.
+        """
+        if not self._retired_pools:
+            return
+        still: List[Any] = []
+        for pool in self._retired_pools:
+            remover = getattr(pool, '_remove_connections', None)
+            if callable(remover):
+                try:
+                    remover()
+                except Exception:
+                    logger.debug('retired MariaDB pool cleanup failed', exc_info=True)
+            still.append(pool)
+        if len(still) > DB_RETIRED_POOL_KEEP:
+            still = still[-DB_RETIRED_POOL_KEEP:]
+        self._retired_pools = still
+
+    def _discard_pool_locked(self) -> None:
+        pool = self._pool
+        self._pool = None
+        if pool is not None:
+            self._retired_pools.append(pool)
+        self._reap_retired_pools_locked()
+
+    def _checkout(self, pool: Any, where: str) -> Any:
+        """Take one pooled connection.
+
+        Pool exhaustion raises DatabaseUnavailable and leaves the pool in
+        place (callers already fail closed and retry on their own cadence;
+        no extra wait, so a stop_event still ends loops on the next check).
+        Network errors discard this pool object and try one replacement.
+        """
+        try:
+            return pool.get_connection()
+        except Exception as exc:
+            if self._pool_is_exhausted(exc):
+                self._log_outage('pool_exhausted', exc)
+                raise DatabaseUnavailable('MariaDB pool exhausted') from exc
+            with self._pool_lock:
+                if self._pool is pool:
+                    self._discard_pool_locked()
+                try:
+                    self._create_pool_locked()
+                except DatabaseUnavailable:
+                    self._log_outage(where, exc)
+                    raise DatabaseUnavailable(str(exc)) from exc
+                replacement = self._pool
+            try:
+                return replacement.get_connection()
+            except Exception as exc2:
+                if self._pool_is_exhausted(exc2):
+                    self._log_outage('pool_exhausted', exc2)
+                    raise DatabaseUnavailable('MariaDB pool exhausted') from exc2
+                with self._pool_lock:
+                    if self._pool is replacement:
+                        self._discard_pool_locked()
+                self._log_outage(where, exc2)
+                raise DatabaseUnavailable(str(exc2)) from exc2
+
+    def _ping_connection(self, conn: Any) -> None:
+        if hasattr(conn, 'is_connected') and not conn.is_connected():
+            if hasattr(conn, 'reconnect'):
+                conn.reconnect(attempts=1, delay=0)
+                return
+        if hasattr(conn, 'ping'):
+            conn.ping(reconnect=True, attempts=1, delay=0)
 
     def _load_config(self) -> Dict[str, str]:
         if not os.path.exists(self.conf_file):
@@ -345,7 +529,52 @@ class Database:
         return config
 
     def get_connection(self):
-        return self._pool.get_connection()
+        """Return a live pooled connection or raise DatabaseUnavailable.
+
+        Never busy-waits: backoff is a timestamp gate. Dead connections are
+        replaced; a broken pool is discarded and recreated. A pool that is
+        only exhausted is not discarded and is not waited on.
+        """
+        with self._pool_lock:
+            self._reap_retired_pools_locked()
+            self._create_pool_locked()
+            pool = self._pool
+        conn = self._checkout(pool, 'get_connection')
+        try:
+            self._ping_connection(conn)
+            return conn
+        except DatabaseUnavailable:
+            raise
+        except Exception as exc:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            with self._pool_lock:
+                if self._pool is pool:
+                    self._discard_pool_locked()
+                try:
+                    self._create_pool_locked()
+                except DatabaseUnavailable:
+                    self._log_outage('ping', exc)
+                    raise
+                pool = self._pool
+            try:
+                conn = self._checkout(pool, 'ping')
+                self._ping_connection(conn)
+                return conn
+            except DatabaseUnavailable:
+                raise
+            except Exception as exc2:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                with self._pool_lock:
+                    if self._pool is pool:
+                        self._discard_pool_locked()
+                self._log_outage('ping', exc2)
+                raise DatabaseUnavailable(str(exc2)) from exc2
 # =============================================================================
 # Описание задачи для централизованных очередей
 # =============================================================================
@@ -1868,9 +2097,12 @@ class ImapWorkerPool:
                 try:
                     self._handler.poll_external_imap(task)
                 except Exception as e:
-                    logger.error(
-                        f"IMAP task error for {task.account.get('email', '?')}: {e}",
-                        exc_info=True
+                    log_db_loop_error(
+                        logger.error,
+                        'imap_worker_task',
+                        'IMAP task error for %s: %s',
+                        task.account.get('email', '?'),
+                        e,
                     )
                 finally:
                     # task_done вызывается всегда — даже при ошибке
@@ -1923,9 +2155,12 @@ class SmtpWorkerPool:
                         # Удаляем файл только после подтверждённой отправки
                         self._safe_delete_file(task.file_path)
                 except Exception as e:
-                    logger.error(
-                        f"SMTP task error for {task.file_path.name}: {e}",
-                        exc_info=True
+                    log_db_loop_error(
+                        logger.error,
+                        'smtp_worker_task',
+                        'SMTP task error for %s: %s',
+                        task.file_path.name,
+                        e,
                     )
                 finally:
                     # Освобождаем файл из реестра "в очереди/обрабатывается".
@@ -1978,7 +2213,12 @@ class ImapPoller(threading.Thread):
             try:
                 self._enqueue_imap_tasks()
             except Exception as e:
-                logger.error(f"ImapPoller error: {e}", exc_info=True)
+                log_db_loop_error(
+                    logger.error,
+                    'imap_poller_run',
+                    'ImapPoller error: %s',
+                    e,
+                )
             # Ожидаем следующий интервал опроса, проверяя флаг остановки
             for _ in range(IMAP_POLL_INTERVAL):
                 if self._stop_event.is_set():
@@ -2089,11 +2329,21 @@ class ImapPoller(threading.Thread):
                 )
                 rollback_connection_quietly(conn)
                 return []
-            logger.error(f'ImapPoller: failed to load referents: {exc}')
+            log_db_loop_error(
+                logger.error,
+                'imap_poller_referents',
+                'ImapPoller: failed to load referents: %s',
+                exc,
+            )
             rollback_connection_quietly(conn)
             return []
         except Exception as e:
-            logger.error(f'ImapPoller: failed to load referents: {e}')
+            log_db_loop_error(
+                logger.error,
+                'imap_poller_referents_exc',
+                'ImapPoller: failed to load referents: %s',
+                e,
+            )
             return []
         finally:
             if cursor is not None:
@@ -2145,14 +2395,22 @@ class ImapPoller(threading.Thread):
                 )
                 rollback_connection_quietly(conn)
                 return []
-            logger.error(
-                f'ImapPoller: failed to load accounts for referent {referent_id}: {exc}'
+            log_db_loop_error(
+                logger.error,
+                f'imap_poller_accounts:{referent_id}',
+                'ImapPoller: failed to load accounts for referent %s: %s',
+                referent_id,
+                exc,
             )
             rollback_connection_quietly(conn)
             return []
         except Exception as e:
-            logger.error(
-                f'ImapPoller: failed to load accounts for referent {referent_id}: {e}'
+            log_db_loop_error(
+                logger.error,
+                f'imap_poller_accounts_exc:{referent_id}',
+                'ImapPoller: failed to load accounts for referent %s: %s',
+                referent_id,
+                e,
             )
             return []
         finally:
@@ -2191,34 +2449,42 @@ class MaildirHandler(FileSystemEventHandler):
         self.relationship_id = relationship_id
 
     def on_created(self, event) -> None:
-        if event.is_directory:
-            return
-        file_path = Path(event.src_path)
-        # Обрабатываем только файлы непосредственно в директории new
-        if file_path.parent.name != 'new':
-            return
-        if self._daemon._stop_event.is_set():
-            return
-        if self.watch_source == 'relationship':
-            logger.info(
-                f"Watchdog: new email file for relationship "
-                f"{self.relationship_id} (referent {self.referent_data['id']}): "
-                f"{file_path.name}"
+        try:
+            if event.is_directory:
+                return
+            file_path = Path(event.src_path)
+            # Обрабатываем только файлы непосредственно в директории new
+            if file_path.parent.name != 'new':
+                return
+            if self._daemon._stop_event.is_set():
+                return
+            if self.watch_source == 'relationship':
+                logger.info(
+                    f"Watchdog: new email file for relationship "
+                    f"{self.relationship_id} (referent {self.referent_data['id']}): "
+                    f"{file_path.name}"
+                )
+                source = 'watchdog_relationship'
+            else:
+                logger.info(
+                    f"Watchdog: new email file for referent "
+                    f"{self.referent_data['id']}: {file_path.name}"
+                )
+                source = 'watchdog'
+            self._daemon._enqueue_outbound_file(
+                referent_data=self.referent_data,
+                file_path=file_path,
+                relationship_lookup=self._relationship_lookup,
+                smtp_queue=self._smtp_queue,
+                source=source,
             )
-            source = 'watchdog_relationship'
-        else:
-            logger.info(
-                f"Watchdog: new email file for referent "
-                f"{self.referent_data['id']}: {file_path.name}"
+        except Exception as exc:
+            log_db_loop_error(
+                logger.error,
+                'watchdog_on_created',
+                'Watchdog on_created error: %s',
+                exc,
             )
-            source = 'watchdog'
-        self._daemon._enqueue_outbound_file(
-            referent_data=self.referent_data,
-            file_path=file_path,
-            relationship_lookup=self._relationship_lookup,
-            smtp_queue=self._smtp_queue,
-            source=source,
-        )
 # =============================================================================
 # Главный управляющий класс демона (замена)
 # =============================================================================
@@ -2343,7 +2609,12 @@ class ProxyDaemon:
             try:
                 self._sync_database_state()
             except Exception as e:
-                logger.error(f"Supervisor sync error: {e}")
+                log_db_loop_error(
+                    logger.error,
+                    'supervisor_sync',
+                    'Supervisor sync error: %s',
+                    e,
+                )
             for _ in range(SUPERVISOR_SYNC_INTERVAL_SEC):
                 if self._stop_event.is_set() or self._past_shutdown_deadline():
                     break
@@ -2851,15 +3122,30 @@ class ProxyDaemon:
                 raise SupervisorQueryFailed(
                     'supervisor referent list aborted during shutdown'
                 ) from exc
-            logger.critical(
-                f'Failed to load referents: {exc}',
-                exc_info=True,
-            )
+            if isinstance(exc, DatabaseUnavailable):
+                log_db_loop_error(
+                    logger.warning,
+                    'supervisor_referents_unavailable',
+                    'Failed to load referents: MariaDB unavailable: %s',
+                    exc,
+                )
+            else:
+                log_db_loop_error(
+                    logger.error,
+                    'supervisor_referents',
+                    'Failed to load referents: %s',
+                    exc,
+                )
             raise SupervisorQueryFailed('supervisor referent list failed') from exc
         except SupervisorQueryFailed:
             raise
         except Exception as e:
-            logger.critical(f"Failed to load referents: {e}", exc_info=True)
+            log_db_loop_error(
+                logger.error,
+                'supervisor_referents_exc',
+                'Failed to load referents: %s',
+                e,
+            )
             raise SupervisorQueryFailed('supervisor referent list failed') from e
         finally:
             if cursor:

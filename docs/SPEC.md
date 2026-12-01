@@ -279,7 +279,7 @@
 
 **DMN-14** `[CODE]` Состояние демона панель определяет по PID-файлу `/run/mail-proxy/mail-proxy.pid`, по `/proc` и по хвосту лога; записи о работоспособности в БД нет.
 
-**DMN-15** `[CODE]` Unit systemd: `Type=simple`, `User=vmail`, `Restart=on-failure`, `RestartSec=30s`, зависимость от сети, `mariadb`, `dovecot` и `postfix`, `ProtectSystem=strict`; запись разрешена только в `/var/log/mail-proxy`, `/var/vmail/vmail1`, `/var/spool/mail-proxy`; `/etc/mail-proxy` — только чтение.
+**DMN-15** `[CODE]` Unit systemd: `Type=simple`, `User=vmail`, `Restart=on-failure`, `RestartSec=30s`, `After=network.target mariadb.service dovecot.service postfix.service`, `Wants=mariadb.service`; Dovecot и Postfix влияют только на порядок запуска (`After`); `ProtectSystem=strict`; запись разрешена только в `/var/log/mail-proxy`, `/var/vmail/vmail1`, `/var/spool/mail-proxy`; `/etc/mail-proxy` — только чтение.
 
 **DMN-16** `[OP]` В перечень CLEAN-1 (DOM-9) дополнительно входят неиспользуемые константы демона `RETRY_DELAY`, `OUTGOING_QUEUE_MAXSIZE`, `INOTIFY_EVENT_TIMEOUT` и drop-in `mail-proxy.service.d/routing.conf`. `DEVIATION (DEV-32)`
 ## 7. Панель: роли, экраны, валидации, тексты ошибок
@@ -468,7 +468,7 @@
 
 **NFR-7** `[OP]` Потеря соединения с БД не приводит к потере писем. После восстановления БД демон возобновляет работу сам, без вмешательства оператора. `DEVIATION (DEV-53)`
 
-**NFR-8** `[CODE]` После сбоя systemd перезапускает демон через 30 с (`Restart=on-failure`, `RestartSec=30s`, DMN-15). Очереди в памяти при этом теряются, письма остаются на месте (DMN-4, DMN-5). Unit требует `mariadb` (`Requires`); Dovecot и Postfix влияют только на порядок запуска (`After`).
+**NFR-8** `[CODE]` После сбоя systemd перезапускает демон через 30 с (`Restart=on-failure`, `RestartSec=30s`, DMN-15). Очереди в памяти при этом теряются, письма остаются на месте (DMN-4, DMN-5). Unit зависит от `mariadb` как `Wants=mariadb.service` (порядок — `After=`); Dovecot и Postfix влияют только на порядок запуска (`After`).
 
 **NFR-9** `[OP]` При остановке демон перестаёт брать новые задачи и ждёт завершения текущих; суммарное ожидание меньше времени ожидания остановки unit (`TimeoutStopSec`, 60 с). Письма, обработка которых не завершена, остаются на месте (DMN-5).
 
@@ -1207,7 +1207,7 @@
 
 - Предусловия: пройден ACC-3.
 - Шаги: 1) для администратора: вывести unit `mail-proxy` и `systemctl show mail-proxy`; 2) для администратора: показать пользователя процесса; 3) для администратора: вывести `LimitNOFILE`, `LimitNPROC` и `fs.inotify.max_user_watches`.
-- Ожидаемый результат: демон — один процесс пользователя `vmail` с 20 рабочими потоками IMAP и 20 рабочими потоками SMTP (DMN-1, LIM-6); unit имеет `Type=simple`, `Restart=on-failure`, `RestartSec=30s`, зависимости от сети, `mariadb`, `dovecot` и `postfix`, `ProtectSystem=strict`, запись разрешена только в `/var/log/mail-proxy`, `/var/vmail/vmail1` и `/var/spool/mail-proxy`, а `/etc/mail-proxy` доступен только на чтение (DMN-15); `LimitNOFILE=65536`, `LimitNPROC=512`, `fs.inotify.max_user_watches` равен 65536 (LIM-7).
+- Ожидаемый результат: демон — один процесс пользователя `vmail` с 20 рабочими потоками IMAP и 20 рабочими потоками SMTP (DMN-1, LIM-6); unit имеет `Type=simple`, `Restart=on-failure`, `RestartSec=30s`, `After=network.target mariadb.service dovecot.service postfix.service`, `Wants=mariadb.service` (не `Requires=mariadb.service`), `ProtectSystem=strict`, запись разрешена только в `/var/log/mail-proxy`, `/var/vmail/vmail1` и `/var/spool/mail-proxy`, а `/etc/mail-proxy` доступен только на чтение (DMN-15); `LimitNOFILE=65536`, `LimitNPROC=512`, `fs.inotify.max_user_watches` равен 65536 (LIM-7).
 
 **ACC-99** `[обязательный]` Лог демона ротирует только logrotate.
 
