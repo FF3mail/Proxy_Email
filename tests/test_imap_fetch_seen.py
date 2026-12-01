@@ -106,7 +106,7 @@ class TestImapFetchSeen(unittest.TestCase):
         Revert the fetch string to (RFC822) and this test fails (PROMPT-73.1 style).
         """
         source = DAEMON_SOURCE.read_text(encoding='utf-8')
-        self.assertIn("mail.fetch(num, '(BODY.PEEK[])')", source)
+        self.assertIn("mail.uid('FETCH', uid, '(BODY.PEEK[])')", source)
         for line in source.splitlines():
             stripped = line.strip()
             if 'mail.fetch(' not in stripped:

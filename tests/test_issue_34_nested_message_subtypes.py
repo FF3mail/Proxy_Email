@@ -419,8 +419,9 @@ class Issue34DaemonGlobalNestedTest(unittest.TestCase):
                 handler._stream_file_via_smtp = MagicMock(return_value=True)
                 result = self._deliver(handler, path)
             self.assertTrue(result.local_delivered, result.smtp_error)
-            self.assertTrue(result.mark_imap_seen)
-            self.assertFalse(result.dispose_imap)
+            self.assertTrue(result.dispose_imap)
+            self.assertTrue(result.reprocess_on_delete_failure)
+            self.assertFalse(result.mark_imap_seen)
             events = [c[0][0].event_type for c in journal.write.call_args_list]
             self.assertEqual(events.count('skipped'), 1)
             self.assertEqual(events.count('delivered'), 1)
