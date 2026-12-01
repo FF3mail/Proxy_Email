@@ -6,9 +6,7 @@ require_once __DIR__ . '/includes/helpers.php';
 
 $action = $_POST['action'] ?? $_GET['action'] ?? 'dashboard';
 
-if ($action !== 'oauth_callback') {
-    checkLocalNetworkAccess();
-}
+checkLocalNetworkAccess();
 
 startPanelSession();
 
@@ -46,8 +44,7 @@ use MailProxy\Cryptor;
 sanitizeLegacyPanelSession();
 bootstrapPanelAuth();
 
-// Pre-auth actions: reachable without admin session, still behind IP allow-list
-// (except oauth_callback, which skips the IP check but still requires admin_id below).
+// Pre-auth actions: reachable without admin session, still behind IP allow-list.
 $preAuthActions = ['login', 'login_submit'];
 
 // CSRF-защита для всех POST-действий (кроме OAuth callback — GET-запрос)

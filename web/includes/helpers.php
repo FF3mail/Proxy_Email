@@ -162,7 +162,7 @@ function isHttpsRequest(): bool
 
 /**
  * Start the panel PHP session with hardened cookie flags.
- * Call only after checkLocalNetworkAccess() (except oauth_callback, which skips the IP gate).
+ * Call only after checkLocalNetworkAccess().
  *
  * SameSite=Lax (not Strict): OAuth providers return via top-level GET to oauth_callback;
  * Strict would omit PHPSESSID on that hop and break requirePanelAdmin() on the callback.

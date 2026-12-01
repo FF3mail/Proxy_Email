@@ -95,6 +95,7 @@ jobs:
                    tests/panel_relationship_routing_test.php \
                    tests/panel_routing_test.php \
                    tests/panel_standalone_password_gate_test.php \
+                   tests/panel_oauth_callback_ip_gate_test.php \
                    tests/panel_system_info_test.php \
                    tests/panel_web_fpm_static_test.php \
                    tests/panel_whitelist_runner_test.php \

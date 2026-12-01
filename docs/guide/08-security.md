@@ -68,7 +68,7 @@ namei -l /var/vmail/vmail1/  # www-data не должен иметь досту�
 
 ### Два слоя доступа
 
-1. **Nginx + PHP allow-list** — внешний клиент вне RFC1918/loopback видит только 403, без формы логина.
+1. **Nginx + PHP allow-list** — внешний клиент вне RFC1918/loopback видит только 403, без формы логина. То же правило для **всех** действий `index.php`, включая `oauth_callback`: после согласия у провайдера браузер открывает redirect URI из сети оператора (LAN/VPN), а не с публичного IP.
 2. **Сессия оператора** — `requirePanelAdmin()` на `index.php` и `monitor.php`; пароли в `panel_admins.password_hash` через `password_hash()` PHP (не Cryptor).
 
 Роли: один **master** (seed только установщиком), дополнительные **admin** (создаёт master). UI не может создать второго master или повысить роль — только прямой SQL (принятое ограничение).
