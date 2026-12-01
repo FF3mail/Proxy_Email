@@ -252,6 +252,9 @@ class RelationshipLookup:
         """
         PROMPT-79.2: matched | no_match | relationship_inactive.
         Raises on DB errors (callers treat exceptions as fail-closed).
+
+        Historical From==local_client_email lookup (DEV-1). Prefer
+        classify_outbound_by_id() for directory-bound outbound (OUT-2).
         """
         recipient = normalize_email(local_recipient_email)
         if not recipient:
@@ -290,6 +293,52 @@ class RelationshipLookup:
             LIMIT 1
             """,
             (recipient,),
+        )
+        if inactive is None:
+            return RelationshipClassifyResult(status=STATUS_NO_MATCH)
+        return self._inactive_or_incomplete(inactive, direction='outbound')
+
+    def classify_outbound_by_id(
+        self,
+        relationship_id: int,
+    ) -> RelationshipClassifyResult:
+        """
+        OUT-2 / issue #204: resolve the relationship that owns the Maildir.
+        Uses RELATIONSHIP_WORKING_PREDICATE; raises on DB errors (fail-closed).
+        """
+        matched = self._fetch_one(
+            f"""
+            {_RELATIONSHIP_SELECT}
+            FROM clients c
+            JOIN external_accounts ea ON ea.id = c.external_account_id
+            JOIN referents r ON r.id = c.referent_id
+            WHERE c.id = %s
+              AND {_VALID_RELATIONSHIP_WHERE}
+            """,
+            (int(relationship_id),),
+        )
+        if matched is not None:
+            return self._matched_result(matched)
+
+        inactive = self._fetch_one_any_active(
+            """
+            SELECT
+                c.id AS relationship_id,
+                c.external_client_email,
+                c.local_client_email,
+                c.local_referent_email,
+                c.active AS relationship_active,
+                ea.email AS external_referent_email,
+                ea.active AS account_active,
+                r.username AS referent_username,
+                r.active AS referent_active
+            FROM clients c
+            LEFT JOIN external_accounts ea ON ea.id = c.external_account_id
+            LEFT JOIN referents r ON r.id = c.referent_id
+            WHERE c.id = %s
+            LIMIT 1
+            """,
+            (int(relationship_id),),
         )
         if inactive is None:
             return RelationshipClassifyResult(status=STATUS_NO_MATCH)

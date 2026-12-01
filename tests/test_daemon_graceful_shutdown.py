@@ -361,8 +361,8 @@ class OutboundPreservationTests(unittest.TestCase):
             new_dir.mkdir()
             mail_path = new_dir / 'retrymsg'
             mail_path.write_bytes(
-                b'To: user@example.com\r\n'
-                b'From: client@local.test\r\n'
+                b'To: client@local.test\r\n'
+                b'From: ref@local.test\r\n'
                 b'Subject: t\r\n\r\nbody'
             )
             daemon = self.mpd.ProxyDaemon.__new__(self.mpd.ProxyDaemon)
@@ -375,7 +375,29 @@ class OutboundPreservationTests(unittest.TestCase):
             daemon._stop_event = threading.Event()
             daemon._smtp_task_queue = queue.Queue()
             daemon._mail_handler = MagicMock()
+            from relationship_lookup import (
+                STATUS_MATCHED,
+                ClientRelationshipDTO,
+                RelationshipClassifyResult,
+            )
+            dto = ClientRelationshipDTO(
+                relationship_id=1,
+                referent_id=1,
+                external_client_email='ext-client@example.com',
+                local_client_email='client@local.test',
+                local_referent_email='ref@local.test',
+                external_account_id=9,
+                external_referent_email='ext@example.com',
+                local_client_maildir=str(maildir),
+                account=plan.account,
+                referent={'id': 1, 'username': 'ref1'},
+            )
             lookup = MagicMock()
+            lookup.classify_outbound_by_id.return_value = RelationshipClassifyResult(
+                status=STATUS_MATCHED,
+                dto=dto,
+                relationship_id=1,
+            )
             send_block = threading.Event()
             send_started = threading.Event()
 
@@ -388,17 +410,15 @@ class OutboundPreservationTests(unittest.TestCase):
                     send_block.wait(timeout=30.0)
                     return False
 
-            with patch.object(
-                self.mpd, 'extract_outbound_identity_from_message', return_value='client@local.test'
-            ), patch.object(self.mpd, 'plan_outbound_delivery', return_value=plan):
-                self.mpd.ProxyDaemon._enqueue_outbound_file(
-                    daemon,
-                    referent_data={'id': 1, 'username': 'ref1'},
-                    file_path=mail_path,
-                    relationship_lookup=lookup,
-                    smtp_queue=daemon._smtp_task_queue,
-                    source='backlog_relationship',
-                )
+            self.mpd.ProxyDaemon._enqueue_outbound_file(
+                daemon,
+                referent_data={'id': 1, 'username': 'ref1'},
+                file_path=mail_path,
+                relationship_lookup=lookup,
+                smtp_queue=daemon._smtp_task_queue,
+                source='backlog_relationship',
+                relationship_id=1,
+            )
 
             self.assertFalse(daemon._smtp_task_queue.empty())
             self.assertFalse(
@@ -432,13 +452,11 @@ class OutboundPreservationTests(unittest.TestCase):
                 'relationship': {'relationship_id': 1, 'referent_id': 1},
                 'local_client_maildir': str(maildir),
             }
-            with patch.object(
-                self.mpd, 'extract_outbound_identity_from_message', return_value='client@local.test'
-            ), patch.object(self.mpd, 'plan_outbound_delivery', return_value=plan):
-                daemon._smtp_task_queue = queue.Queue()
-                self.mpd.ProxyDaemon._scan_existing_outgoing_for_relationship(
-                    daemon, target
-                )
+            daemon._smtp_task_queue = queue.Queue()
+            daemon._mail_handler._relationship_lookup = lookup
+            self.mpd.ProxyDaemon._scan_existing_outgoing_for_relationship(
+                daemon, target
+            )
 
             self.assertFalse(daemon._smtp_task_queue.empty())
             self.assertFalse(
