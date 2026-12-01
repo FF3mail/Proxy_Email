@@ -161,7 +161,7 @@ independent external client, external referent, local client, and local referent
 
 1. `APP_BASE_URL` в `config.php` — реальный HTTPS-URL панели
 2. В консоли провайдера (Google Cloud, Yandex OAuth, Azure AD) создано приложение
-3. Redirect URI: `{APP_BASE_URL}/index.php?action=oauth_callback`
+3. Redirect URI: `{APP_BASE_URL}/index.php?action=oauth_callback` (тот же сетевой allow-list, что и для остальных страниц — см. §5.2)
 
 ### Шаги в панели
 
