@@ -119,6 +119,9 @@ class InboundProcessResult:
     smtp_error: Optional[str] = None
     dispose_imap: bool = False
     source_message_id: Optional[str] = None
+    # INB-3: source delete after delivery; on delete failure roll back to UNSEEN
+    # (bounded). Other dispose_imap callers leave the message \Seen.
+    reprocess_on_delete_failure: bool = False
 
 
 def extract_message_from_address(msg: Any) -> str:
@@ -301,9 +304,22 @@ def finalize_inbound_process_result(
             dispose_imap=False,
             source_message_id=source_message_id,
         )
+    if smtp_delivered:
+        # INB-3 / INB-9: journal rows are already written by the caller.
+        # Delete the source; a delete failure is retried (duplicate delivery
+        # allowed, INB-8) until INBOUND_DELETE_FAILURE_MAX.
+        return InboundProcessResult(
+            mark_imap_seen=False,
+            local_delivered=True,
+            plan=plan,
+            smtp_error=smtp_error,
+            dispose_imap=True,
+            source_message_id=source_message_id,
+            reprocess_on_delete_failure=True,
+        )
     return InboundProcessResult(
-        mark_imap_seen=smtp_delivered,
-        local_delivered=smtp_delivered,
+        mark_imap_seen=False,
+        local_delivered=False,
         plan=plan,
         smtp_error=smtp_error,
         dispose_imap=False,

@@ -583,8 +583,9 @@ class DaemonInbound792dTest(unittest.TestCase):
                 handler._stream_file_via_smtp = MagicMock(return_value=True)
                 result = self._deliver(handler, path)
             self.assertTrue(result.local_delivered, result.smtp_error)
-            self.assertTrue(result.mark_imap_seen)
-            self.assertFalse(result.dispose_imap)
+            self.assertTrue(result.dispose_imap)
+            self.assertTrue(result.reprocess_on_delete_failure)
+            self.assertFalse(result.mark_imap_seen)
             events = [c[0][0].event_type for c in journal.write.call_args_list]
             self.assertEqual(events.count('skipped'), 1)
             self.assertEqual(events.count('delivered'), 1)
@@ -1066,6 +1067,7 @@ class DisposeImapE4Test(unittest.TestCase):
         from unittest.mock import MagicMock, call
         handler = self._handler()
         mail = MagicMock()
+        mail.capability = MagicMock(return_value=('OK', [b'IMAP4rev1 UIDPLUS']))
         mail.uid = MagicMock(return_value=('OK', [b'']))
         mail.expunge = MagicMock(return_value=('OK', [b'']))
         ok = handler._dispose_imap_message(
@@ -1075,26 +1077,29 @@ class DisposeImapE4Test(unittest.TestCase):
         calls = mail.uid.call_args_list
         self.assertEqual(calls[0], call('STORE', '42', '+FLAGS', '\\Seen'))
         self.assertEqual(calls[1], call('STORE', '42', '+FLAGS', '(\\Deleted)'))
-        mail.expunge.assert_called_once()
+        self.assertEqual(calls[2], call('EXPUNGE', '42'))
+        mail.expunge.assert_not_called()
 
     def test_seen_failure_still_deletes(self) -> None:
         from unittest.mock import MagicMock
         handler = self._handler()
         mail = MagicMock()
-        # first uid STORE (Seen) fails, second (Deleted) ok
-        mail.uid = MagicMock(side_effect=[('NO', []), ('OK', [b''])])
+        mail.capability = MagicMock(return_value=('OK', [b'IMAP4rev1 UIDPLUS']))
+        # first uid STORE (Seen) fails, second (Deleted) ok, third UID EXPUNGE
+        mail.uid = MagicMock(side_effect=[('NO', []), ('OK', [b'']), ('OK', [b''])])
         mail.expunge = MagicMock(return_value=('OK', [b'']))
         ok = handler._dispose_imap_message(
             mail, '7', b'1', account_email='a@x', source_message_id='<id>'
         )
         self.assertTrue(ok)
-        self.assertEqual(mail.uid.call_count, 2)
-        mail.expunge.assert_called_once()
+        self.assertEqual(mail.uid.call_count, 3)
+        mail.expunge.assert_not_called()
 
     def test_delete_failure_after_seen(self) -> None:
         from unittest.mock import MagicMock
         handler = self._handler()
         mail = MagicMock()
+        mail.capability = MagicMock(return_value=('OK', [b'IMAP4rev1 UIDPLUS']))
         mail.uid = MagicMock(side_effect=[('OK', [b'']), ('NO', [])])
         mail.expunge = MagicMock()
         ok = handler._dispose_imap_message(

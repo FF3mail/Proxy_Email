@@ -405,8 +405,9 @@ class Issue198DaemonInactiveTests(unittest.TestCase):
                     {'id': 1, 'email': 'referent-a@lab-a.example.test'},
                 )
             self.assertTrue(result2.local_delivered)
-            self.assertTrue(result2.mark_imap_seen)
-            self.assertFalse(result2.dispose_imap)
+            self.assertFalse(result2.mark_imap_seen)
+            self.assertTrue(result2.dispose_imap)
+            self.assertTrue(result2.reprocess_on_delete_failure)
 
             state['outbound'] = _matched_result(dto)
             self.mpd.ProxyDaemon._enqueue_outbound_file(
@@ -478,9 +479,10 @@ class Issue198DaemonInactiveTests(unittest.TestCase):
         poll_start = source.index('def poll_external_imap')
         poll_end = source.index('def _deliver_to_local_smtp', poll_start)
         poll_body = source[poll_start:poll_end]
-        self.assertEqual(poll_body.count("mail.search(None, 'UNSEEN')"), 1)
-        self.assertIn("mail.fetch(num, '(BODY.PEEK[])')", poll_body)
+        self.assertEqual(poll_body.count("mail.uid('SEARCH', None, 'UNSEEN')"), 1)
+        self.assertIn("mail.uid('FETCH', uid, '(BODY.PEEK[])')", poll_body)
         self.assertNotIn("mail.fetch(num, '(RFC822)')", poll_body)
+        self.assertNotIn("mail.search(None, 'UNSEEN')", poll_body)
 
         with tempfile.TemporaryDirectory() as tmp:
             path = self._write_mail(Path(tmp))

@@ -167,6 +167,10 @@ OUTBOUND_WATCH_MODE = parse_outbound_watch_mode()
 MAX_SIZE_SKIP_RETRIES = 3
 # Hard cap on the process-local skip tracker.
 MAX_SIZE_SKIP_TRACKER_ENTRIES = 10000
+# INB-3: consecutive delete failures for one (account_id, uid) before the
+# message is left \Seen and no longer rolled back to UNSEEN.
+INBOUND_DELETE_FAILURE_MAX = 3
+MAX_INBOUND_DELETE_FAILURE_ENTRIES = 10000
 # Legacy local_* columns may still be loaded for display/collision diagnostics only.
 # Normal relationship routing must not use them as mailbox owners.
 _REFERENT_ROW_COLUMNS = 'id, username, local_inbox, local_outbox'
@@ -623,6 +627,8 @@ class MailHandler:
         self._cryptor = cryptor
         self._imap_size_skip_tracker: Dict[tuple, int] = {}
         self._imap_size_skip_lock = threading.Lock()
+        self._inbound_delete_failures: Dict[tuple, int] = {}
+        self._inbound_delete_failures_lock = threading.Lock()
         # Live relationship graph lookups (RelationshipLookup).
         self._relationship_lookup = RelationshipLookup(db)
         self._passage_journal = MailPassageJournal(db)
@@ -898,13 +904,69 @@ class MailHandler:
         with self._imap_size_skip_lock:
             self._imap_size_skip_tracker.pop(key, None)
 
+    def _connection_has_uidplus(self, mail: imaplib.IMAP4) -> bool:
+        """Read CAPABILITY once per connection object and cache the result."""
+        cached = getattr(mail, '_mail_proxy_uidplus', None)
+        if cached is not None:
+            return bool(cached)
+        status, data = mail.capability()
+        if status != 'OK':
+            raise RuntimeError(f'CAPABILITY status={status!r}')
+        parts = []
+        for part in data or []:
+            if isinstance(part, bytes):
+                parts.append(part)
+            elif part:
+                parts.append(str(part).encode('ascii', errors='replace'))
+        blob = b' '.join(parts).upper()
+        has = b'UIDPLUS' in blob
+        setattr(mail, '_mail_proxy_uidplus', has)
+        return has
+
+    def _uid_store(
+        self, mail: imaplib.IMAP4, uid: str, item: str, flags: str
+    ) -> bool:
+        status, _ = mail.uid('STORE', uid, item, flags)
+        return status == 'OK'
+
+    def _expunge_uid(self, mail: imaplib.IMAP4, uid: str) -> bool:
+        """
+        Remove one UID. UID EXPUNGE when the server advertises UIDPLUS.
+        Without UIDPLUS, plain EXPUNGE only if this UID is the sole \\Deleted
+        message (a foreign \\Deleted message must not be removed).
+        """
+        if self._connection_has_uidplus(mail):
+            status, _ = mail.uid('EXPUNGE', uid)
+            return status == 'OK'
+        status, data = mail.uid('SEARCH', None, 'DELETED')
+        if status != 'OK':
+            logger.error(
+                '[MAIL_DISPOSAL] UID SEARCH DELETED failed uid=%s status=%r',
+                uid,
+                status,
+            )
+            return False
+        raw = b''
+        if data and data[0]:
+            raw = data[0] if isinstance(data[0], bytes) else str(data[0]).encode()
+        deleted = [part.decode('ascii', errors='replace') for part in raw.split()]
+        if deleted != [str(uid)]:
+            logger.error(
+                '[MAIL_DISPOSAL] refusing plain EXPUNGE: Deleted set is %s, '
+                'expected only uid=%s',
+                deleted,
+                uid,
+            )
+            return False
+        status, _ = mail.expunge()
+        return status == 'OK'
+
     def _mark_imap_message_seen(
         self, mail: imaplib.IMAP4, uid: Optional[str], num: bytes
     ) -> bool:
         if uid:
             try:
-                status, _ = mail.uid('STORE', uid, '+FLAGS', '\\Seen')
-                return status == 'OK'
+                return self._uid_store(mail, uid, '+FLAGS', '\\Seen')
             except Exception as e:
                 logger.error(f"Failed UID STORE Seen for uid={uid}: {e}")
                 return False
@@ -914,6 +976,99 @@ class MailHandler:
         except Exception as e:
             logger.error(f"Failed STORE Seen for seq={num!r}: {e}")
             return False
+
+    def _note_inbound_delete_failure(self, account_id: int, uid: str) -> int:
+        key = (int(account_id), str(uid))
+        with self._inbound_delete_failures_lock:
+            count = self._inbound_delete_failures.get(key, 0) + 1
+            self._inbound_delete_failures[key] = count
+            if len(self._inbound_delete_failures) > MAX_INBOUND_DELETE_FAILURE_ENTRIES:
+                excess = (
+                    len(self._inbound_delete_failures)
+                    - MAX_INBOUND_DELETE_FAILURE_ENTRIES
+                )
+                for old in list(self._inbound_delete_failures.keys())[:excess]:
+                    del self._inbound_delete_failures[old]
+            return count
+
+    def _clear_inbound_delete_failure(self, account_id: int, uid: str) -> None:
+        key = (int(account_id), str(uid))
+        with self._inbound_delete_failures_lock:
+            self._inbound_delete_failures.pop(key, None)
+
+    def _rollback_inbound_delete_flags(
+        self, mail: imaplib.IMAP4, uid: str
+    ) -> None:
+        """Best-effort: message becomes UNSEEN so the next cycle retries it."""
+        for flags in ('(\\Deleted)', '\\Seen'):
+            try:
+                self._uid_store(mail, uid, '-FLAGS', flags)
+            except Exception as exc:
+                logger.error(
+                    '[INB-3] rollback UID STORE -FLAGS %s failed uid=%s: %s',
+                    flags,
+                    uid,
+                    exc,
+                )
+
+    def _delete_delivered_source(
+        self,
+        mail: imaplib.IMAP4,
+        *,
+        account_id: int,
+        uid: Optional[str],
+        source_message_id: Optional[str] = None,
+    ) -> bool:
+        """
+        INB-3 after journal rows exist: \\Seen → \\Deleted → EXPUNGE by UID.
+        Any failure logs ERROR and rolls flags back to UNSEEN, except after
+        INBOUND_DELETE_FAILURE_MAX consecutive failures for this message:
+        then the message stays \\Seen.
+        """
+        if not uid:
+            logger.error(
+                '[INB-3] no UID for delivered message account_id=%s '
+                'source_message_id=%s — not deleting, leaving UNSEEN',
+                account_id,
+                source_message_id or '(none)',
+            )
+            return False
+        try:
+            if not self._uid_store(mail, uid, '+FLAGS', '\\Seen'):
+                raise RuntimeError('UID STORE Seen failed')
+            if not self._uid_store(mail, uid, '+FLAGS', '(\\Deleted)'):
+                raise RuntimeError('UID STORE Deleted failed')
+            if not self._expunge_uid(mail, uid):
+                raise RuntimeError('EXPUNGE failed')
+        except Exception as exc:
+            count = self._note_inbound_delete_failure(account_id, uid)
+            logger.error(
+                '[INB-3] delete failed account_id=%s uid=%s '
+                'attempt=%s/%s source_message_id=%s error=%s',
+                account_id,
+                uid,
+                count,
+                INBOUND_DELETE_FAILURE_MAX,
+                source_message_id or '(none)',
+                exc,
+            )
+            if count >= INBOUND_DELETE_FAILURE_MAX:
+                logger.error(
+                    '[INB-3] delivered but cannot be deleted, manual cleanup '
+                    'needed account_id=%s uid=%s',
+                    account_id,
+                    uid,
+                )
+                return False
+            self._rollback_inbound_delete_flags(mail, uid)
+            return False
+        self._clear_inbound_delete_failure(account_id, uid)
+        logger.info(
+            '[INB-3] deleted source mail account_id=%s uid=%s',
+            account_id,
+            uid,
+        )
+        return True
 
     def _dispose_imap_message(
         self,
@@ -925,12 +1080,22 @@ class MailHandler:
         source_message_id: Optional[str] = None,
     ) -> bool:
         """
-        PROMPT-79.2e E4: Seen → Deleted → EXPUNGE.
+        INB-4 / INB-10: Seen → Deleted → EXPUNGE by UID.
 
         Journal INSERTs must already have succeeded before this is called.
         Seen STORE failure → WARNING, still proceed to delete.
-        Delete/EXPUNGE failure after Seen → WARNING (message stays Seen, not re-polled).
+        Delete/EXPUNGE failure → ERROR. No flag rollback (message stays
+        \\Seen when Seen succeeded and is not re-polled).
         """
+        if not uid:
+            logger.error(
+                '[MAIL_DISPOSAL] no UID — not deleting account=%s seq=%r '
+                'source_message_id=%s',
+                account_email or '(unknown)',
+                num,
+                source_message_id or '(none)',
+            )
+            return False
         if not self._mark_imap_message_seen(mail, uid, num):
             logger.warning(
                 '[MAIL_DISPOSAL] IMAP STORE Seen failed before delete '
@@ -940,64 +1105,56 @@ class MailHandler:
                 source_message_id or '(none)',
             )
         try:
-            if uid:
-                status, _ = mail.uid('STORE', uid, '+FLAGS', '(\\Deleted)')
-            else:
-                status, _ = mail.store(num, '+FLAGS', '(\\Deleted)')
-            if status != 'OK':
-                logger.warning(
-                    '[MAIL_DISPOSAL] IMAP STORE Deleted failed after Seen '
-                    'account=%s uid=%s seq=%r status=%r source_message_id=%s',
+            if not self._uid_store(mail, uid, '+FLAGS', '(\\Deleted)'):
+                logger.error(
+                    '[MAIL_DISPOSAL] IMAP UID STORE Deleted failed '
+                    'account=%s uid=%s source_message_id=%s',
                     account_email or '(unknown)',
                     uid,
-                    num,
-                    status,
                     source_message_id or '(none)',
                 )
                 return False
-            status, _ = mail.expunge()
-            if status != 'OK':
-                logger.warning(
-                    '[MAIL_DISPOSAL] IMAP EXPUNGE failed after Seen '
-                    'account=%s uid=%s status=%r source_message_id=%s',
+            if not self._expunge_uid(mail, uid):
+                logger.error(
+                    '[MAIL_DISPOSAL] IMAP EXPUNGE failed account=%s uid=%s '
+                    'source_message_id=%s',
                     account_email or '(unknown)',
                     uid,
-                    status,
                     source_message_id or '(none)',
                 )
                 return False
             return True
         except Exception as e:
-            logger.warning(
-                '[MAIL_DISPOSAL] IMAP dispose exception after Seen '
-                'account=%s uid=%s seq=%r err=%s source_message_id=%s',
+            logger.error(
+                '[MAIL_DISPOSAL] IMAP dispose exception account=%s uid=%s '
+                'err=%s source_message_id=%s',
                 account_email or '(unknown)',
                 uid,
-                num,
                 e,
                 source_message_id or '(none)',
             )
             return False
 
     def _probe_imap_message_size(
-        self, mail: imaplib.IMAP4, num: bytes
+        self, mail: imaplib.IMAP4, uid: str
     ) -> tuple[Optional[str], Optional[int], Optional[str]]:
         """
         Returns (uid, size_bytes, probe_error).
         size_bytes is None when unknown (fail-closed). probe_error set on exception.
         """
-        uid: Optional[str] = None
+        parsed_uid: Optional[str] = None
         try:
-            status, data = mail.fetch(num, '(UID RFC822.SIZE)')
+            status, data = mail.uid('FETCH', uid, '(RFC822.SIZE)')
             if status == 'OK':
                 meta = self._decode_imap_fetch_meta(data)
-                uid, size = self._parse_uid_and_rfc822_size(meta)
+                parsed_uid, size = self._parse_uid_and_rfc822_size(meta)
+                uid = parsed_uid or uid
                 if size is not None:
                     return uid, size, None
 
-            status, data = mail.fetch(num, '(BODYSTRUCTURE)')
+            status, data = mail.uid('FETCH', uid, '(BODYSTRUCTURE)')
             if status != 'OK':
-                return uid, None, f'BODYSTRUCTURE fetch status={status!r}'
+                return uid or parsed_uid, None, f'BODYSTRUCTURE fetch status={status!r}'
             bodystruct_meta = self._decode_imap_fetch_meta(data)
             bodystruct_text = bodystruct_meta
             if (
@@ -1015,7 +1172,7 @@ class MailHandler:
             size = self._parse_bodystructure_size(bodystruct_text)
             return uid, size, None
         except Exception as e:
-            return uid, None, str(e)
+            return uid or parsed_uid, None, str(e)
 
     def _handle_imap_size_skip(
         self,
@@ -1115,18 +1272,41 @@ class MailHandler:
                 decrypted_pass = self._plain_auth_password(acc)
                 mail.login(login, decrypted_pass)
             mail.select('INBOX')
-            status, response = mail.search(None, 'UNSEEN')
+            # UID SEARCH so later EXPUNGE cannot renumber the rest of this poll.
+            status, response = mail.uid('SEARCH', None, 'UNSEEN')
             if status != 'OK':
                 mail.logout()
                 return
-            msg_nums = response[0].split()
+            raw_ids = b''
+            if response and response[0]:
+                raw_ids = (
+                    response[0]
+                    if isinstance(response[0], bytes)
+                    else str(response[0]).encode()
+                )
+            msg_uids = raw_ids.split()
             logger.info(
-                f"Found {len(msg_nums)} unread messages for {acc['email']}"
+                f"Found {len(msg_uids)} unread messages for {acc['email']}"
             )
             account_id = int(acc['id'])
-            for num in msg_nums:
-                seq = num.decode() if isinstance(num, bytes) else str(num)
-                uid, msg_size, probe_error = self._probe_imap_message_size(mail, num)
+            for uid_item in msg_uids:
+                uid = (
+                    uid_item.decode('ascii', errors='replace')
+                    if isinstance(uid_item, bytes)
+                    else str(uid_item)
+                )
+                if not uid:
+                    logger.error(
+                        '[INB-3] empty UID from UID SEARCH account_id=%s '
+                        '— skipping message',
+                        account_id,
+                    )
+                    continue
+                seq = uid
+                num = uid.encode('ascii', errors='replace')
+                uid, msg_size, probe_error = self._probe_imap_message_size(
+                    mail, uid
+                )
 
                 if probe_error is not None:
                     self._handle_imap_size_skip(
@@ -1153,7 +1333,14 @@ class MailHandler:
                 # imaplib response shape matches RFC822: data[0] is
                 # (header_bytes, literal_bytes); server replies as BODY[]
                 # (PEEK omitted from the untagged response). data[0][1] is safe.
-                status, data = mail.fetch(num, '(BODY.PEEK[])')
+                if not uid:
+                    logger.error(
+                        '[INB-3] UID missing after size probe account_id=%s '
+                        '— not fetching or deleting',
+                        account_id,
+                    )
+                    continue
+                status, data = mail.uid('FETCH', uid, '(BODY.PEEK[])')
                 if status != 'OK' or not data or not data[0]:
                     continue
 
@@ -1209,6 +1396,16 @@ class MailHandler:
                             uid=uid or seq,
                         ):
                             pass
+                        elif result.reprocess_on_delete_failure:
+                            if self._delete_delivered_source(
+                                mail,
+                                account_id=account_id,
+                                uid=uid,
+                                source_message_id=result.source_message_id,
+                            ):
+                                self._clear_imap_size_skip_entry(
+                                    account_id, uid, seq
+                                )
                         elif self._dispose_imap_message(
                             mail,
                             uid,
@@ -1218,7 +1415,14 @@ class MailHandler:
                         ):
                             self._clear_imap_size_skip_entry(account_id, uid, seq)
                     elif result.mark_imap_seen:
-                        mail.store(num, '+FLAGS', '\\Seen')
+                        if uid:
+                            self._uid_store(mail, uid, '+FLAGS', '\\Seen')
+                        else:
+                            logger.error(
+                                '[INB-3] no UID — not marking Seen '
+                                'account_id=%s',
+                                account_id,
+                            )
                         self._clear_imap_size_skip_entry(account_id, uid, seq)
                 finally:
                     if temp_path is not None and temp_path.exists():
