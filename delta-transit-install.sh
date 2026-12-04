@@ -1787,6 +1787,8 @@ phase_users_groups() {
 # =============================================================================
 
 DAEMON_TARGET="/usr/local/bin/mail-proxy-daemon.py"
+PURGE_SCRIPT_SOURCE="./scripts/purge_mail_passage_journal.py"
+PURGE_SCRIPT_TARGET="/usr/local/bin/purge_mail_passage_journal.py"
 
 ensure_python_modules() {
     python3 - <<'PY'
@@ -1909,10 +1911,22 @@ install_daemon_binary() {
     done
 }
 
+install_journal_purge_script() {
+    [[ -f "$PURGE_SCRIPT_SOURCE" ]] || fatal "purge_mail_passage_journal.py not found"
+    local tmp
+    tmp="$(mktemp)"
+    register_tmpfile "$tmp"
+    cp "$PURGE_SCRIPT_SOURCE" "$tmp"
+    chmod 0755 "$tmp"
+    chown [REDACTED]:[REDACTED] "$tmp"
+    mv "$tmp" "$PURGE_SCRIPT_TARGET"
+}
+
 verify_daemon_syntax() {
     local dest_dir mod
     dest_dir="$(dirname "$DAEMON_TARGET")"
     "${VENV_PATH}/bin/python3" -m py_compile "$DAEMON_TARGET"
+    "${VENV_PATH}/bin/python3" -m py_compile "$PURGE_SCRIPT_TARGET"
     for mod in "${DAEMON_RUNTIME_MODULES[@]}"
     do
         "${VENV_PATH}/bin/python3" -m py_compile "${dest_dir}/$(basename "$mod")"
@@ -1977,6 +1991,7 @@ phase_python() {
     install_python_dependencies
     verify_required_python_packages || fatal "Не удалось проверить установленные пакеты."
     install_daemon_binary
+    install_journal_purge_script
     verify_daemon_syntax
     verify_temp_dir_security
     verify_crypto_access
@@ -3510,9 +3525,16 @@ phase_nginx() {
 
 SERVICE_FILE="./mail-proxy.service"
 SYSTEMD_TARGET="/etc/systemd/system/mail-proxy.service"
+JOURNAL_PURGE_SERVICE_FILE="./mail-proxy-journal-purge.service"
+JOURNAL_PURGE_TIMER_FILE="./mail-proxy-journal-purge.timer"
+JOURNAL_PURGE_SERVICE_TARGET="/etc/systemd/system/mail-proxy-journal-purge.service"
+JOURNAL_PURGE_TIMER_TARGET="/etc/systemd/system/mail-proxy-journal-purge.timer"
 
 validate_service_source() {
     [[ -f "$SERVICE_FILE" ]] || fatal "mail-proxy.service not found"
+    [[ -f "$JOURNAL_PURGE_SERVICE_FILE" ]] || fatal "mail-proxy-journal-purge.service not found"
+    [[ -f "$JOURNAL_PURGE_TIMER_FILE" ]] || fatal "mail-proxy-journal-purge.timer not found"
+    [[ -f "$PURGE_SCRIPT_SOURCE" ]] || fatal "purge_mail_passage_journal.py not found"
 }
 
 install_systemd_unit() {
@@ -3528,6 +3550,29 @@ install_systemd_unit() {
     sed -i "s|/usr/bin/python3|${VENV_PATH}/bin/python3|g" "$tmp"
 
     mv "$tmp" "$SYSTEMD_TARGET"
+}
+
+install_journal_purge_systemd_unit() {
+    local tmp
+    tmp="$(mktemp)"
+    register_tmpfile "$tmp"
+    cp "$JOURNAL_PURGE_SERVICE_FILE" "$tmp"
+    chmod 0644 "$tmp"
+    chown [REDACTED]:[REDACTED] "$tmp"
+    sed -i '/^+[^+]/d' "$tmp"
+    sed -i "s|/usr/bin/python3|${VENV_PATH}/bin/python3|g" "$tmp"
+    mv "$tmp" "$JOURNAL_PURGE_SERVICE_TARGET"
+}
+
+install_journal_purge_timer() {
+    local tmp
+    tmp="$(mktemp)"
+    register_tmpfile "$tmp"
+    cp "$JOURNAL_PURGE_TIMER_FILE" "$tmp"
+    chmod 0644 "$tmp"
+    chown [REDACTED]:[REDACTED] "$tmp"
+    sed -i '/^+[^+]/d' "$tmp"
+    mv "$tmp" "$JOURNAL_PURGE_TIMER_TARGET"
 }
 
 verify_systemd_unit() {
@@ -3567,6 +3612,36 @@ verify_unit_paths() {
     fi
 }
 
+verify_journal_purge_unit_paths() {
+    grep -F "${VENV_PATH}/bin/python3" "$JOURNAL_PURGE_SERVICE_TARGET" >/dev/null \
+        || fatal "VENV python not found in journal purge unit"
+    grep -F '/usr/local/bin/purge_mail_passage_journal.py' "$JOURNAL_PURGE_SERVICE_TARGET" >/dev/null \
+        || fatal "purge script path missing from journal purge unit"
+    grep -F -- '--db-conf /etc/mail-proxy/db.conf' "$JOURNAL_PURGE_SERVICE_TARGET" >/dev/null \
+        || fatal "--db-conf /etc/mail-proxy/db.conf missing from journal purge unit"
+    grep -F 'User=vmail' "$JOURNAL_PURGE_SERVICE_TARGET" >/dev/null \
+        || fatal "User=vmail missing from journal purge unit"
+    if grep -E '^Requires=mariadb\.service' "$JOURNAL_PURGE_SERVICE_TARGET" >/dev/null
+    then
+        fatal "Requires=mariadb.service must not be in journal purge unit"
+    fi
+    grep -F 'After=mariadb.service' "$JOURNAL_PURGE_SERVICE_TARGET" >/dev/null \
+        || fatal "After=mariadb.service missing from journal purge unit"
+    grep -F 'OnCalendar=*-*-* 03:15:00' "$JOURNAL_PURGE_TIMER_TARGET" >/dev/null \
+        || fatal "OnCalendar 03:15 missing from journal purge timer"
+}
+
+verify_journal_purge_systemd_unit() {
+    if command -v systemd-analyze >/dev/null 2>&1
+    then
+        systemd-analyze verify "$JOURNAL_PURGE_SERVICE_TARGET" "$JOURNAL_PURGE_TIMER_TARGET" >/dev/null
+    else
+        log_warn "systemd-analyze not available, skipping journal purge verify"
+    fi
+}
+
+enable_journal_purge_timer() { systemctl enable --now mail-proxy-journal-purge.timer; }
+
 install_logrotate() {
     if [[ ! -f ./logrotate-mail-proxy ]]
     then
@@ -3593,12 +3668,17 @@ phase_systemd() {
     validate_service_source
     install_tmpfiles
     install_systemd_unit
+    install_journal_purge_systemd_unit
+    install_journal_purge_timer
     install_routing_dropin
     verify_unit_paths
+    verify_journal_purge_unit_paths
     verify_systemd_unit
+    verify_journal_purge_systemd_unit
     install_logrotate
     reload_systemd
     enable_service
+    enable_journal_purge_timer
 
     PHASE_STATUS["Systemd"]="OK"
     log_ok "systemd phase completed"

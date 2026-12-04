@@ -9,7 +9,7 @@
 | Мониторинг диска | Ежедневно | `df -h /var/vmail /var/log` |
 | Проверка панели | По необходимости | `monitor.php` |
 | Ротация логов | Автоматически | logrotate (ежедневно) |
-| Очистка журнала прохождения (>1 год) | Ежедневно (cron) | `scripts/purge_mail_passage_journal.py` |
+| Очистка журнала прохождения (>1 год) | Ежедневно (systemd timer) | `mail-proxy-journal-purge.timer` → `/usr/local/bin/purge_mail_passage_journal.py` |
 
 ---
 
@@ -171,12 +171,17 @@ rm -f "$APP_CNF"
 
 Таблица `mail_passage_journal` хранит записи **1 год** (ADR-001). Debug-лог демона ротируется отдельно (`logrotate-mail-proxy`, 30 дней) и **не** является источником аудита.
 
-Ежедневный cron (см. также [09-backup-restore.md](09-backup-restore.md)):
+Установщик включает `mail-proxy-journal-purge.timer` (ежедневно **03:15** по локальному времени сервера, `RandomizedDelaySec=900`). См. также [09-backup-restore.md](09-backup-restore.md).
 
 ```bash
-15 3 * * * root /usr/bin/python3 /path/to/scripts/purge_mail_passage_journal.py \
-  >> /var/log/mail-proxy/journal-purge.log 2>&1
+systemctl list-timers --all | grep mail-proxy-journal-purge
+systemctl start mail-proxy-journal-purge.service
+journalctl -u mail-proxy-journal-purge.service -n 50 --no-pager
 ```
+
+Проверка без удаления: `/opt/delta-transit/venv/bin/python3 /usr/local/bin/purge_mail_passage_journal.py --dry-run`.
+
+Если у пользователя БД демона нет права `DELETE` на `mail_passage_journal`, выдайте его вручную (свежая установка — `ALL PRIVILEGES` на базу).
 
 Проверка панели: `/relationship-status.php` (прохождение + нестандартные события).
 

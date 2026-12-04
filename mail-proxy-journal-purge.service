@@ -1,0 +1,23 @@
+[Unit]
+Description=Purge mail_passage_journal rows older than retention (JRN-3)
+Documentation=file:///usr/local/bin/purge_mail_passage_journal.py
+After=mariadb.service
+
+[Service]
+Type=oneshot
+User=vmail
+Group=vmail
+ExecStart=/usr/bin/python3 /usr/local/bin/purge_mail_passage_journal.py --db-conf /etc/mail-proxy/db.conf
+StandardOutput=journal
+StandardError=journal
+
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ReadOnlyPaths=/etc/mail-proxy
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

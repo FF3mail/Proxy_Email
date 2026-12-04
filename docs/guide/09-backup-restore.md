@@ -36,14 +36,15 @@ gzip /backup/mail_proxy_$(date +%Y%m%d).sql
 
 > Храните пароль root MySQL в защищённом файле (`/root/.my.cnf` с chmod 600), не в открытом cron.
 
-Очистка журнала прохождения писем (ADR-001, 1 год; независимо от debug-лога). Пример cron ежедневно в 03:15:
+Очистка журнала прохождения писем (ADR-001, 1 год; независимо от debug-лога): `mail-proxy-journal-purge.timer` → `mail-proxy-journal-purge.service` (ежедневно 03:15 локального времени).
 
 ```bash
-15 3 * * * root /usr/bin/python3 /opt/Proxy_email/scripts/purge_mail_passage_journal.py \
-  >> /var/log/mail-proxy/journal-purge.log 2>&1
+systemctl list-timers --all | grep mail-proxy-journal-purge
+systemctl start mail-proxy-journal-purge.service
+journalctl -u mail-proxy-journal-purge.service -n 50 --no-pager
 ```
 
-Скрипт читает `/etc/mail-proxy/db.conf` и удаляет строки с `event_ts` старше 365 суток (cutoff вычисляется в UTC в коде скрипта, не через MySQL `NOW()`). Путь к репозиторию/скрипту скорректируйте под фактическое размещение на хосте.
+Скрипт `/usr/local/bin/purge_mail_passage_journal.py` читает `/etc/mail-proxy/db.conf` и пакетно удаляет строки с `event_ts` старше 365 суток (cutoff в UTC в коде, не через MySQL `NOW()`). Без права `DELETE` на таблицу purge завершится с ошибкой в журнале — выдайте `DELETE` вручную (новые установки получают `ALL PRIVILEGES` на базу).
 
 ---
 
