@@ -129,10 +129,10 @@ Environment=MAX_INBOUND_MESSAGE_BYTES=104857600
 |-----------|----------|----------|
 | Postfix | `message_size_limit` | 209715200 (~200 МБ) |
 | Postfix | `mailbox_size_limit` | 314572800 (~300 МБ) |
-| Nginx | `client_max_body_size` | 210M |
-| PHP | `upload_max_filesize` | 200M |
-| PHP | `post_max_size` | 210M |
-| PHP | `memory_limit` | 512M |
+| Nginx | `client_max_body_size` | 2M |
+| PHP | `upload_max_filesize` | 2M |
+| PHP | `post_max_size` | 2M |
+| PHP | `memory_limit` | 256M |
 | MariaDB | `max_allowed_packet` | 256M |
 
 После изменения лимитов перезапустите затронутые сервисы (скрипт делает это автоматически).

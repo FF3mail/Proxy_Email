@@ -134,7 +134,7 @@ db_name = mail_proxy</pre>
 <h3>2.6. Пример конфигурации Nginx (allow/deny, X-Real-IP)</h3>
 
 <p class="note"><strong>Важно:</strong> фаза Nginx установщика создаёт только файл <code>/etc/nginx/conf.d/mail-proxy.conf</code>
-со строкой <code>client_max_body_size 210M;</code> и требует вручную добавить
+со строкой <code>client_max_body_size 2M;</code> и требует вручную добавить
 <code>include /etc/nginx/conf.d/mail-proxy.conf;</code> внутрь блока <code>http {}</code>.</p>
 
 <pre>server {
@@ -206,9 +206,9 @@ sudo systemctl status mail-proxy.service</pre>
     <tr><td>Postfix</td><td><code>message_size_limit</code></td><td>209715200 (200 МБ)</td><td>Максимальный размер письма</td></tr>
     <tr><td>Postfix</td><td><code>mailbox_size_limit</code></td><td>314572800 (300 МБ)</td><td>Максимальный размер ящика</td></tr>
     <tr><td>MariaDB</td><td><code>max_allowed_packet</code></td><td>256M</td><td>Максимальный размер пакета для хранения крупных данных</td></tr>
-    <tr><td>Nginx</td><td><code>client_max_body_size</code></td><td>210M</td><td>Лимит тела HTTP-запроса веб-панели</td></tr>
-    <tr><td>PHP-FPM</td><td><code>upload_max_filesize</code></td><td>200M</td><td>Лимит загружаемого файла</td></tr>
-    <tr><td>PHP-FPM</td><td><code>memory_limit</code></td><td>512M</td><td>Лимит памяти PHP-процесса</td></tr>
+    <tr><td>Nginx</td><td><code>client_max_body_size</code></td><td>2M</td><td>Лимит тела HTTP-запроса веб-панели</td></tr>
+    <tr><td>PHP-FPM</td><td><code>upload_max_filesize</code></td><td>2M</td><td>Лимит загружаемого файла</td></tr>
+    <tr><td>PHP-FPM</td><td><code>memory_limit</code></td><td>256M</td><td>Лимит памяти PHP-процесса</td></tr>
   </tbody>
 </table>
 
