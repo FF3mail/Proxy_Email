@@ -30,6 +30,8 @@ class InstallerJournalPurgeStaticTest(unittest.TestCase):
         self.assertIn('install_journal_purge_script', text.split('phase_python')[1])
         self.assertIn('enable_journal_purge_timer', text.split('phase_systemd')[1])
         self.assertNotIn('systemctl start mail-proxy-journal-purge.service', text)
+        self.assertNotIn('REDACTED', text)
+        self.assertGreaterEqual(text.count('chown root:root "$tmp"'), 3)
 
     def test_service_and_timer_source_content(self) -> None:
         service = SERVICE_SRC.read_text(encoding='utf-8')

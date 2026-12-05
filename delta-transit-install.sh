@@ -1918,7 +1918,7 @@ install_journal_purge_script() {
     register_tmpfile "$tmp"
     cp "$PURGE_SCRIPT_SOURCE" "$tmp"
     chmod 0755 "$tmp"
-    chown [REDACTED]:[REDACTED] "$tmp"
+    chown root:root "$tmp"
     mv "$tmp" "$PURGE_SCRIPT_TARGET"
 }
 
@@ -3558,7 +3558,7 @@ install_journal_purge_systemd_unit() {
     register_tmpfile "$tmp"
     cp "$JOURNAL_PURGE_SERVICE_FILE" "$tmp"
     chmod 0644 "$tmp"
-    chown [REDACTED]:[REDACTED] "$tmp"
+    chown root:root "$tmp"
     sed -i '/^+[^+]/d' "$tmp"
     sed -i "s|/usr/bin/python3|${VENV_PATH}/bin/python3|g" "$tmp"
     mv "$tmp" "$JOURNAL_PURGE_SERVICE_TARGET"
@@ -3570,7 +3570,7 @@ install_journal_purge_timer() {
     register_tmpfile "$tmp"
     cp "$JOURNAL_PURGE_TIMER_FILE" "$tmp"
     chmod 0644 "$tmp"
-    chown [REDACTED]:[REDACTED] "$tmp"
+    chown root:root "$tmp"
     sed -i '/^+[^+]/d' "$tmp"
     mv "$tmp" "$JOURNAL_PURGE_TIMER_TARGET"
 }
