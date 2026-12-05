@@ -431,6 +431,43 @@ class Issue204OutboundPairTests(unittest.TestCase):
             # Would have disposed if From lookup were used.
             journal.write.assert_not_called()
 
+    def test_i_unrelated_subject_real_policy_delivered_not_disposed(self) -> None:
+        """#213: validate_single_archive_attachment must not dispose on subject alone."""
+        dto = _dto()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'subject-free.eml'
+            path.write_bytes(
+                _eml(
+                    from_addr='refloc1@testvps.loc',
+                    to_addr='clientloc1@testvps.loc',
+                    subject='unrelated-subject',
+                )
+            )
+            daemon, handler, journal = self._daemon_and_handler(_matched(dto))
+            task = self.mpd.SmtpTask(
+                referent_data={'id': 1, 'username': 'Test'},
+                account=dto.account,
+                recipients=['client-a@lab-a.example.test'],
+                file_path=path,
+                relationship_id=5,
+            )
+            smtp = MagicMock()
+            smtp.mail.return_value = (250, b'ok')
+            smtp.rcpt.return_value = (250, b'ok')
+            smtp.docmd.return_value = (354, b'go')
+            smtp.getreply.return_value = (250, b'done')
+            smtp.sock = MagicMock()
+            with patch.object(self.mpd, 'TEMP_DIR', tmp), patch.object(
+                self.mpd, 'journal_delivered', return_value=1
+            ), patch.object(self.mpd.smtplib, 'SMTP', return_value=smtp), patch.object(
+                handler, '_relationship_inactive_leave_in_place', return_value=False
+            ), patch.object(handler, '_validate_account_settings', return_value=True), patch.object(
+                handler, '_plain_auth_login', return_value='u'
+            ), patch.object(handler, '_plain_auth_password', return_value='p'):
+                ok = handler.send_via_external_smtp(task)
+            self.assertTrue(ok)
+            journal.write.assert_not_called()
+
     def test_h_inactive_and_lookup_error_unchanged(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'inactive.eml'

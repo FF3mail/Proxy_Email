@@ -2,7 +2,8 @@
 """
 Attachment format gate (PROMPT-79.2 / 79.2c / 79.2d / 79.2e / Issue #26).
 
-Outbound: validate_single_archive_attachment unchanged (archives only + subject).
+Outbound: validate_single_archive_attachment — one attachment, approved
+extensions (same list as inbound); source Subject is not checked.
 Inbound: classify_inbound_attachments — extension-based acceptance, archive
 subject check, image allow-list, MAX_INBOUND_ATTACHMENTS, per-part skip,
 inline policy (E1), missing_filename (E3), symmetric subject normalise (E2).
@@ -409,11 +410,6 @@ def category_for_extension(ext: str) -> str:
     return CATEGORY_OTHER
 
 
-def subject_matches_filename(subject: str, filename: str) -> bool:
-    """Case-insensitive whole-string match (Issue #26 / outbound)."""
-    return (subject or '').strip().lower() == (filename or '').strip().lower()
-
-
 def check_inbound_subject(
     subject: str, archive_names: Sequence[str]
 ) -> Tuple[bool, str, str]:
@@ -459,12 +455,13 @@ def validate_single_archive_attachment(
     approved_extensions: Optional[Sequence[str]] = None,
 ) -> AttachmentPolicyResult:
     """
-    Outbound gate: exactly one attachment, approved ARCHIVE extension, Subject match.
-    Unchanged by PROMPT-79.2d/e (images still rejected; missing filename = error).
+    Outbound gate: exactly one attachment with an approved extension (archives and
+    images, same set as inbound). Source message Subject is not checked (D-100).
+    Missing attachment filename is an error; not a disposal reason.
     """
     allowed = frozenset(
         e.lower().lstrip('.')
-        for e in (approved_extensions or APPROVED_ARCHIVE_EXTENSIONS)
+        for e in (approved_extensions or APPROVED_INBOUND_EXTENSIONS)
     )
     try:
         msg = email.message_from_bytes(raw_bytes, policy=policy.default)
@@ -489,19 +486,6 @@ def validate_single_archive_attachment(
         return AttachmentPolicyResult(
             status='invalid',
             reason=DISPOSAL_EXTENSION,
-            filename=filename,
-        )
-
-    try:
-        subject_text = str(msg.get('Subject', '') or '')
-    except Exception as exc:
-        logger.error('[ATTACHMENT_POLICY] subject_error err=%s', exc)
-        return AttachmentPolicyResult(status='error', error=str(exc))
-
-    if not subject_matches_filename(subject_text, filename):
-        return AttachmentPolicyResult(
-            status='invalid',
-            reason=DISPOSAL_SUBJECT,
             filename=filename,
         )
 

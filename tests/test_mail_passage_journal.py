@@ -208,7 +208,9 @@ class NotifyDirectionTest(unittest.TestCase):
         self.assertEqual(msg['Subject'], 'Ошибка доставки — ООО Ромашка')
         body = msg.get_content()
         self.assertIn('ровно один файл', body)
-        self.assertIn('Contract_2026.zip', body)
+        self.assertIn('архив или изображение', body)
+        self.assertIn('тема исходного письма может быть любой', body)
+        self.assertNotIn('точно совпадает', body)
         self.assertNotIn('размер', body.lower())
 
 

@@ -224,9 +224,9 @@ fastcgi_param HTTP_X_FORWARDED_FOR $proxy_add_x_forwarded_for;
 
 | Константа | Значение |
 |-----------|----------|
-| `APPROVED_ARCHIVE_EXTENSIONS` | Архивы (исходящие и часть входящих) |
-| `IMAGE_EXTENSIONS` | Изображения (только входящие) |
-| `APPROVED_INBOUND_EXTENSIONS` | Архивы ∪ изображения (без SVG) |
+| `APPROVED_ARCHIVE_EXTENSIONS` | Архивы (входящие и исходящие) |
+| `IMAGE_EXTENSIONS` | Изображения (входящие и исходящие) |
+| `APPROVED_INBOUND_EXTENSIONS` | Архивы ∪ изображения (без SVG); полный список для входящих и исходящих |
 | `MAX_INBOUND_ATTACHMENTS` | 20 |
 | `DETAIL_MAX_LEN` | 1024 (усечение `detail` в журнале) |
 
