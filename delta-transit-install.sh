@@ -1885,10 +1885,6 @@ install_python_dependencies() {
             esac
         fi
     done
-
-    # Дополнительная установка пакетов, необходимых для совместимости (dnspython, requests-toolbelt)
-    log_info "Устанавливаем дополнительные пакеты для совместимости (dnspython, requests-toolbelt)"
-    "${VENV_PATH}/bin/pip" install --upgrade dnspython requests-toolbelt || log_warn "Не удалось установить дополнительные пакеты"
 }
 
 install_daemon_binary() {
