@@ -49,7 +49,7 @@ function getPdo(): PDO
     return $GLOBALS['test_pdo'];
 }
 
-function writeLog(string $message): void
+function writeLog(string $message, ?string $actorLogin = null): void
 {
     $GLOBALS['test_logs'][] = $message;
 }

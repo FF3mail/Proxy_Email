@@ -26,7 +26,7 @@ function sanitizeLegacyPanelSession(): void
     if (is_int($raw)) {
         if ($raw <= 0) {
             clearPanelSession();
-            writeLog('Panel session sanitized: non-positive admin_id ip=' . getClientIp());
+            writeLog('Panel session sanitized: non-positive admin_id');
         }
         return;
     }
@@ -40,7 +40,7 @@ function sanitizeLegacyPanelSession(): void
     }
 
     clearPanelSession();
-    writeLog('Panel session sanitized: invalid admin_id structure ip=' . getClientIp());
+    writeLog('Panel session sanitized: invalid admin_id structure');
 }
 
 /**
@@ -57,7 +57,7 @@ function requirePanelAdmin(): void
     $row = fetchPanelAdminById($adminId);
     if ($row === null || !(int)$row['active']) {
         clearPanelSession();
-        writeLog('Panel session rejected: admin_id=' . $adminId . ' inactive or missing ip=' . getClientIp());
+        writeLog('Panel session rejected: admin_id=' . $adminId . ' inactive or missing');
         redirectToLogin();
     }
 
@@ -81,11 +81,7 @@ function requireMasterAdmin(): void
         || !(int)$row['active']
         || (string)$row['role'] !== 'master'
     ) {
-        writeLog(
-            'Panel master gate denied for admin_id=' . $adminId
-            . ' user=' . (string)($row['username'] ?? '')
-            . ' ip=' . getClientIp()
-        );
+        writeLog('Panel master gate denied for admin_id=' . $adminId);
         http_response_code(403);
         if (!function_exists('__')) {
             require_once __DIR__ . '/i18n.php';
@@ -162,7 +158,7 @@ function fetchPanelAdminByUsername(string $username): ?array
         if ((string) $e->getCode() === '42S22' || str_contains($e->getMessage(), '1054')) {
             return null;
         }
-        writeLog("Panel auth DB lookup failed for username='{$username}' (panel_admins may be missing)");
+        writeLog('Panel auth DB lookup failed (panel_admins may be missing)', $username);
         return null;
     }
 }

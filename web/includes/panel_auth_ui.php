@@ -73,21 +73,20 @@ function handleLoginSubmit(): void
     $username = panelLoginNormalizeLogin(trim((string)($_POST['username'] ?? '')));
     $password = (string)($_POST['password'] ?? '');
     $ip = getClientIp();
-
     if (!panelAuthLoginAllowed()) {
-        writeLog("Panel login rejected ip={$ip} reason=auth_not_ready");
+        writeLog('Panel login rejected reason=auth_not_ready');
         setFlash('error', __('auth.login_unavailable'));
         redirectTo('login');
     }
 
     if ($username === '' || $password === '') {
-        writeLog("Panel login failed for user='{$username}' ip={$ip} reason=empty");
+        writeLog('Panel login failed reason=empty', $username);
         setFlash('error', __('auth.invalid_credentials'));
         redirectTo('login');
     }
 
     if (!panelLoginThrottleBegin($username, $ip)) {
-        writeLog("Panel login rejected ip={$ip} reason=throttle_lock");
+        writeLog('Panel login rejected reason=throttle_lock');
         setFlash('error', __('auth.login_unavailable'));
         redirectTo('login');
     }
@@ -95,12 +94,12 @@ function handleLoginSubmit(): void
     try {
         if (!panelLoginThrottleAllow($username, $ip)) {
             if (!panelLoginThrottleRegisterBlocked($username, $ip)) {
-                writeLog("Panel login rejected ip={$ip} reason=failure_record");
+                writeLog('Panel login rejected reason=failure_record');
                 setFlash('error', __('auth.login_unavailable'));
                 panelLoginThrottleEnd($username, $ip);
                 redirectTo('login');
             }
-            writeLog("Panel login failed for user='{$username}' ip={$ip} reason=throttled");
+            writeLog('Panel login failed reason=throttled', $username);
             setFlash('error', __('auth.login_locked'));
             panelLoginThrottleEnd($username, $ip);
             redirectTo('login');
@@ -115,26 +114,26 @@ function handleLoginSubmit(): void
 
         if (!$ok) {
             if (!panelLoginThrottleRegisterFailure($username, $ip)) {
-                writeLog("Panel login rejected ip={$ip} reason=failure_record");
+                writeLog('Panel login rejected reason=failure_record');
                 setFlash('error', __('auth.login_unavailable'));
                 panelLoginThrottleEnd($username, $ip);
                 redirectTo('login');
             }
-            writeLog("Panel login failed for user='{$username}' ip={$ip}");
+            writeLog('Panel login failed', $username);
             setFlash('error', __('auth.invalid_credentials'));
             panelLoginThrottleEnd($username, $ip);
             redirectTo('login');
         }
 
         if (!panelLoginThrottleClear($username, $ip)) {
-            writeLog("Panel login rejected ip={$ip} reason=failure_record");
+            writeLog('Panel login rejected reason=failure_record');
             setFlash('error', __('auth.login_unavailable'));
             panelLoginThrottleEnd($username, $ip);
             redirectTo('login');
         }
         panelLoginThrottleEnd($username, $ip);
         establishPanelSession($row);
-        writeLog("Panel login success for user='{$username}' role={$row['role']} ip={$ip}");
+        writeLog('Panel login success role=' . (string) $row['role'], (string) $row['username']);
         if (panelAdminMustChangePassword($row)) {
             setFlash('success', __('auth.login_success'));
             redirectTo('password_change');
@@ -151,7 +150,7 @@ function handleLogout(): void
     $user = (string)($_SESSION['admin_username_display'] ?? '');
     clearPanelSession();
     session_regenerate_id(true);
-    writeLog("Panel logout for user='{$user}' ip=" . getClientIp());
+    writeLog('Panel logout', $user !== '' ? $user : null);
     setFlash('success', __('auth.logout_success'));
     redirectTo('login');
 }
@@ -354,7 +353,6 @@ function handleOperatorCreate(): void
         writeLog(
             'Panel operator_create rejected: role payload attempted by master='
             . (string)($_SESSION['admin_username_display'] ?? '')
-            . ' ip=' . getClientIp()
         );
         setFlash('error', __('operator.invalid_param'));
         redirectTo('operator_list');
@@ -379,18 +377,12 @@ function handleOperatorCreate(): void
         );
         $stmt->execute([$username, $hash]);
     } catch (PDOException $e) {
-        writeLog(
-            "Panel operator_create failed by master='{$masterUser}' target='{$username}' ip="
-            . getClientIp()
-        );
+        writeLog("Panel operator_create failed by master='{$masterUser}' target='{$username}'");
         setFlash('error', __('operator.create_failed'));
         redirectTo('operator_list');
     }
 
-    writeLog(
-        "Panel operator_create by master='{$masterUser}' target='{$username}' role=admin ip="
-        . getClientIp()
-    );
+    writeLog("Panel operator_create by master='{$masterUser}' target='{$username}' role=admin");
     setFlash('success', __('operator.created'));
     redirectTo('operator_list');
 }
@@ -418,8 +410,7 @@ function handleOperatorDeactivate(): void
     $stmt->execute([$id]);
 
     writeLog(
-        "Panel operator_deactivate by master='{$masterUser}' target='{$row['username']}' id={$id} ip="
-        . getClientIp()
+        "Panel operator_deactivate by master='{$masterUser}' target='{$row['username']}' id={$id}"
     );
     setFlash('success', __('operator.deactivated'));
     redirectTo('operator_list');
