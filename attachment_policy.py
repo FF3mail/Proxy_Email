@@ -426,7 +426,6 @@ def check_inbound_subject(
     """
     names = [str(n) for n in archive_names]
     display_names = [normalize_for_display(n) for n in names]
-    expected = ' '.join(display_names)
     actual_display = normalize_for_display(subject)
     if not names:
         return True, '', actual_display
@@ -435,34 +434,23 @@ def check_inbound_subject(
     actual_compare = normalize_for_compare(subject)
 
     if len(compare_names) == 1:
+        expected = display_names[0]
         ok = actual_compare == compare_names[0]
         return ok, expected, actual_display
 
-    counts: Counter = Counter(compare_names)
-    ok = _decompose_subject(actual_compare, counts)
+    expected = ', '.join(display_names)
+    for dn in display_names:
+        if ',' in dn:
+            return False, expected, actual_display
+
+    parts = [p.strip() for p in actual_display.split(',')]
+    if not parts or any(not p for p in parts):
+        return False, expected, actual_display
+
+    subject_counts: Counter = Counter(normalize_for_compare(p) for p in parts)
+    archive_counts: Counter = Counter(compare_names)
+    ok = subject_counts == archive_counts
     return ok, expected, actual_display
-
-
-def _decompose_subject(remaining: str, counts: Counter) -> bool:
-    remaining = remaining.strip()
-    if not remaining:
-        return all(v == 0 for v in counts.values())
-    for name, left in list(counts.items()):
-        if left <= 0:
-            continue
-        if remaining == name:
-            counts[name] -= 1
-            ok = _decompose_subject('', counts)
-            counts[name] += 1
-            if ok:
-                return True
-        elif remaining.startswith(name + ' '):
-            counts[name] -= 1
-            ok = _decompose_subject(remaining[len(name) + 1 :], counts)
-            counts[name] += 1
-            if ok:
-                return True
-    return False
 
 
 def validate_single_archive_attachment(
