@@ -186,11 +186,11 @@ PY
     unset HARN_DIR
 fi
 
-if grep -rq "client_max_body_size[[:space:]]\+${NGINX_BODY_LIMIT:-210M}" /etc/nginx/conf-enabled /etc/nginx/conf.d /etc/nginx/sites-available 2>/dev/null \
-    || grep -q "client_max_body_size 210M" /etc/nginx/sites-available/mail-proxy.conf 2>/dev/null; then
-    pass "client_max_body_size 210M present in nginx config"
+if grep -rq "client_max_body_size[[:space:]]\+${NGINX_BODY_LIMIT:-2M}" /etc/nginx/conf-enabled /etc/nginx/conf.d /etc/nginx/sites-available 2>/dev/null \
+    || grep -q "client_max_body_size 2M" /etc/nginx/sites-available/mail-proxy.conf 2>/dev/null; then
+    pass "client_max_body_size 2M present in nginx config"
 else
-    fail "client_max_body_size 210M not found in expected nginx locations"
+    fail "client_max_body_size 2M not found in expected nginx locations"
 fi
 
 PANEL_VHOST="/etc/nginx/sites-available/mail-proxy.conf"

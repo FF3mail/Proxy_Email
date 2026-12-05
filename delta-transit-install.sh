@@ -2336,10 +2336,12 @@ phase_dovecot() {
 # ФАЗА 8: PHP
 # =============================================================================
 
-PHP_UPLOAD_LIMIT="200M"
-PHP_POST_LIMIT="210M"
-PHP_MEMORY_LIMIT="512M"
-PHP_MAX_EXECUTION_TIME="600"
+NGINX_BODY_LIMIT="2M"
+PHP_UPLOAD_LIMIT="2M"
+PHP_POST_LIMIT="2M"
+PHP_MEMORY_LIMIT="256M"
+PHP_MAX_EXECUTION_TIME="60"
+PHP_MAX_INPUT_TIME="60"
 PHP_FPM_MIN_VERSION="8.1"
 PHP_FPM_MAX_CHILDREN="${PHP_FPM_MAX_CHILDREN:-10}"
 PHP_FPM_VERSION=""
@@ -2428,6 +2430,7 @@ configure_php_ini() {
     set_php_parameter "$file" post_max_size        "$PHP_POST_LIMIT"
     set_php_parameter "$file" memory_limit         "$PHP_MEMORY_LIMIT"
     set_php_parameter "$file" max_execution_time   "$PHP_MAX_EXECUTION_TIME"
+    set_php_parameter "$file" max_input_time       "$PHP_MAX_INPUT_TIME"
 }
 
 configure_all_php_ini() {
@@ -3393,7 +3396,7 @@ server {
     # Требование руководства
     # -------------------------------------------------------------------------
 
-    client_max_body_size 210M;
+    client_max_body_size ${NGINX_BODY_LIMIT};
 
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "DENY" always;
@@ -3479,26 +3482,24 @@ validate_nginx_configuration() {
 # ФАЗА 9: Nginx
 # =============================================================================
 
-NGINX_BODY_LIMIT="210M"
-
 install_nginx_delta_profile() {
 
     log_info "Installing DELTA Nginx profile"
 
-    cat > "$NGINX_INCLUDE_CONF" <<'EOF'
+    cat > "$NGINX_INCLUDE_CONF" <<EOF
 # =============================================================================
 # DELTA-Транзит
-# Увеличение допустимого размера загружаемых файлов
+# Лимит тела HTTP-запроса веб-панели (LIM-5)
 # =============================================================================
 
-client_max_body_size 210M;
+client_max_body_size ${NGINX_BODY_LIMIT};
 EOF
 
     chmod 0644 "$NGINX_INCLUDE_CONF"
 
     chown root:root "$NGINX_INCLUDE_CONF"
 
-    grep -q '^client_max_body_size 210M;' "$NGINX_INCLUDE_CONF" \
+    grep -q "^client_max_body_size ${NGINX_BODY_LIMIT};" "$NGINX_INCLUDE_CONF" \
         || fatal "Required upload limit not configured"
 }
 
@@ -3908,12 +3909,12 @@ validate_php_fpm_socket() {
 validate_upload_limit() {
 
     grep -q \
-        '^client_max_body_size 210M;' \
+        "^client_max_body_size ${NGINX_BODY_LIMIT};" \
         "$NGINX_INCLUDE_CONF" \
         || fatal "Validation failed: upload limit missing"
 
     grep -q \
-        'client_max_body_size 210M;' \
+        "client_max_body_size ${NGINX_BODY_LIMIT};" \
         "$NGINX_SITE_AVAILABLE" \
         || fatal "Validation failed: upload limit missing in virtual host"
 
@@ -4196,7 +4197,7 @@ main() {
 
     echo "NGINX_CONFLICTS=${NGINX_CONFLICTS}"
 
-    echo "NGINX_UPLOAD_LIMIT=210M"
+    echo "NGINX_UPLOAD_LIMIT=${NGINX_BODY_LIMIT}"
 
     echo "PHP_FPM_SOCKET=${PHP_FPM_SOCKET_DETECTED}"
 

@@ -31,7 +31,7 @@ PRESERVED_LINES = (
     "allow 127.0.0.1;",
     "allow ::1;",
     "deny all;",
-    "client_max_body_size 210M;",
+    "client_max_body_size ${NGINX_BODY_LIMIT};",
     "include snippets/fastcgi-php.conf;",
     "include fastcgi_params;",
 )
@@ -131,7 +131,7 @@ class NginxSecurityHeaderTests(unittest.TestCase):
 
     def test_conf_d_profile_is_body_size_only(self) -> None:
         body = _function_body(_read_installer(), "install_nginx_delta_profile")
-        self.assertIn("client_max_body_size 210M;", body)
+        self.assertIn("client_max_body_size ${NGINX_BODY_LIMIT};", body)
         self.assertNotIn("add_header", body)
         self.assertNotIn("Strict-Transport-Security", body)
 

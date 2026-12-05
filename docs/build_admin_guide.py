@@ -344,9 +344,9 @@ def _build_section4_pdf(serif_name: str, mono_name: str) -> bytes:
         ["Postfix", "message_size_limit", "209715200 (200 МБ)", "Максимальный размер письма"],
         ["Postfix", "mailbox_size_limit", "314572800 (300 МБ)", "Максимальный размер ящика"],
         ["MariaDB", "max_allowed_packet", "256M", "Макс. размер пакета для крупных данных"],
-        ["Nginx", "client_max_body_size", "210M", "Лимит тела HTTP-запроса веб-панели"],
-        ["PHP-FPM", "upload_max_filesize", "200M", "Лимит загружаемого файла"],
-        ["PHP-FPM", "memory_limit", "512M", "Лимит памяти PHP-процесса"],
+        ["Nginx", "client_max_body_size", "2M", "Лимит тела HTTP-запроса веб-панели"],
+        ["PHP-FPM", "upload_max_filesize", "2M", "Лимит загружаемого файла"],
+        ["PHP-FPM", "memory_limit", "256M", "Лимит памяти PHP-процесса"],
     ]
     tbl = Table(table_data, colWidths=[2.2 * cm, 4.2 * cm, 3.5 * cm, 6.5 * cm])
     tbl.setStyle(

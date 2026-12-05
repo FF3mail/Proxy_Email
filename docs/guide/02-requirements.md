@@ -113,7 +113,7 @@ export PHP_FPM_MAX_CHILDREN=15
 ./delta-transit-install.sh
 ```
 
-`memory_limit` в PHP: **512M** на запрос (не резервируется постоянно).
+`memory_limit` в PHP: **256M** на запрос (не резервируется постоянно).
 
 ---
 
