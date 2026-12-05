@@ -91,6 +91,7 @@ from mail_disposal import (
     maybe_notify_outbound_disposal,
     unlink_maildir_file,
 )
+from large_message_gate import build_large_message_gate
 
 # Константы конфигурации
 CRYPTO_KEY_FILE = '/etc/mail-proxy/crypto.key'
@@ -148,6 +149,9 @@ DB_LOG_LIMITER_MAX_KEYS = 256
 DB_RETIRED_POOL_KEEP = 16
 # OUT-2 / issue #204: one mismatch log per relationship+filename (supervisor rescans).
 OUTBOUND_PAIR_MISMATCH_LOG_INTERVAL_SEC = 3600.0
+# NFR-2 / issue #210: cap concurrent in-memory large message processing.
+LARGE_MESSAGE_DEFER_LOG_INTERVAL_SEC = 60.0
+LARGE_MESSAGE_GATE = build_large_message_gate()
 # DEV-56 option C: SET STATEMENT max_statement_time on supervisor + ImapPoller SELECTs.
 # See supervisor_db.py (never SET SESSION — shared pool serves workers).
 # Директория для временных файлов демона
@@ -350,6 +354,17 @@ _DB_LOOP_LOG = RepeatLogLimiter()
 _OUTBOUND_PAIR_MISMATCH_LOG = RepeatLogLimiter(
     min_interval_sec=OUTBOUND_PAIR_MISMATCH_LOG_INTERVAL_SEC,
 )
+_LARGE_MESSAGE_DEFER_LOG = RepeatLogLimiter(
+    min_interval_sec=LARGE_MESSAGE_DEFER_LOG_INTERVAL_SEC,
+)
+
+
+def _log_large_message_deferred(key: str, msg: str, *args: Any) -> None:
+    should, suppressed = _LARGE_MESSAGE_DEFER_LOG.allow(key)
+    if not should:
+        return
+    extra = f' (repeated {suppressed} times)' if suppressed else ''
+    logger.info(msg + extra, *args)
 
 
 def log_db_loop_error(log_fn, key: str, msg: str, *args: Any) -> None:
@@ -1327,111 +1342,132 @@ class MailHandler:
                     )
                     continue
 
-                # BODY.PEEK[] — full message without setting \Seen (RFC 3501).
-                # FETCH (RFC822) / BODY[] marks \Seen as a side effect, which
-                # defeated mark_imap_seen=False fail-closed retry (PROMPT-77.2).
-                # imaplib response shape matches RFC822: data[0] is
-                # (header_bytes, literal_bytes); server replies as BODY[]
-                # (PEEK omitted from the untagged response). data[0][1] is safe.
-                if not uid:
-                    logger.error(
-                        '[INB-3] UID missing after size probe account_id=%s '
-                        '— not fetching or deleting',
-                        account_id,
-                    )
-                    continue
-                status, data = mail.uid('FETCH', uid, '(BODY.PEEK[])')
-                if status != 'OK' or not data or not data[0]:
-                    continue
-
-                # Ограничение стандартного imaplib:
-                # метод fetch() возвращает тело письма целиком в памяти процесса.
-                # Потоковое получение письма напрямую в файл штатными
-                # средствами imaplib не поддерживается — это нижний предел
-                # без замены протокольного слоя imaplib (вне рамок патча).
-                raw_email = data[0][1]
-                # Освобождаем ссылку на весь IMAP-ответ как можно раньше:
-                # data может содержать дополнительные элементы (FLAGS и т.п.),
-                # удерживающие в памяти связанные буферы дольше необходимого.
-                data = None
-
-                temp_path = None
+                large_held = False
+                if LARGE_MESSAGE_GATE.is_large(msg_size):
+                    if not LARGE_MESSAGE_GATE.try_acquire():
+                        _log_large_message_deferred(
+                            f'large_inbound:{account_id}:{uid}',
+                            (
+                                '[LARGE_MESSAGE_GATE] inbound deferred (gate full): '
+                                'account=%s uid=%s size=%s threshold=%s'
+                            ),
+                            acc.get('email'),
+                            uid,
+                            msg_size,
+                            LARGE_MESSAGE_GATE.threshold_bytes,
+                        )
+                        continue
+                    large_held = True
                 try:
-                    fd, temp_name = tempfile.mkstemp(
-                        dir=TEMP_DIR, prefix='in_'
-                    )
-                    os.close(fd)
-                    temp_path = Path(temp_name)
+                    # BODY.PEEK[] — full message without setting \Seen (RFC 3501).
+                    # FETCH (RFC822) / BODY[] marks \Seen as a side effect, which
+                    # defeated mark_imap_seen=False fail-closed retry (PROMPT-77.2).
+                    # imaplib response shape matches RFC822: data[0] is
+                    # (header_bytes, literal_bytes); server replies as BODY[]
+                    # (PEEK omitted from the untagged response). data[0][1] is safe.
+                    if not uid:
+                        logger.error(
+                            '[INB-3] UID missing after size probe account_id=%s '
+                            '— not fetching or deleting',
+                            account_id,
+                        )
+                        continue
+                    status, data = mail.uid('FETCH', uid, '(BODY.PEEK[])')
+                    if status != 'OK' or not data or not data[0]:
+                        continue
 
-                    # Запись через memoryview чанками вместо одного write()
-                    # на полный буфер: не снижает пик при fetch() (это уже
-                    # внутри imaplib), но уменьшает время удержания второй
-                    # полной копии письма в процессе и избегает лишнего
-                    # промежуточного объекта при системном вызове write().
-                    view = memoryview(raw_email)
-                    raw_email = None
-                    with open(temp_path, 'wb') as tmp_f:
-                        chunk_size = 1024 * 1024
-                        for offset in range(0, len(view), chunk_size):
-                            tmp_f.write(view[offset:offset + chunk_size])
-                    view.release()
-                    del view
+                    # Ограничение стандартного imaplib:
+                    # метод fetch() возвращает тело письма целиком в памяти процесса.
+                    # Потоковое получение письма напрямую в файл штатными
+                    # средствами imaplib не поддерживается — это нижний предел
+                    # без замены протокольного слоя imaplib (вне рамок патча).
+                    raw_email = data[0][1]
+                    # Освобождаем ссылку на весь IMAP-ответ как можно раньше:
+                    # data может содержать дополнительные элементы (FLAGS и т.п.),
+                    # удерживающие в памяти связанные буферы дольше необходимого.
+                    data = None
 
-                    result = self._deliver_to_local_smtp(
-                        temp_path, referent_data, acc
-                    )
-                    if result.dispose_imap:
-                        # Last-line re-check before IMAP delete (DMN-6).
-                        if result.plan.skip_reason == SKIP_RELATIONSHIP_INACTIVE:
-                            self._log_left_in_place_inactive(
+                    temp_path = None
+                    try:
+                        fd, temp_name = tempfile.mkstemp(
+                            dir=TEMP_DIR, prefix='in_'
+                        )
+                        os.close(fd)
+                        temp_path = Path(temp_name)
+
+                        # Запись через memoryview чанками вместо одного write()
+                        # на полный буфер: не снижает пик при fetch() (это уже
+                        # внутри imaplib), но уменьшает время удержания второй
+                        # полной копии письма в процессе и избегает лишнего
+                        # промежуточного объекта при системном вызове write().
+                        view = memoryview(raw_email)
+                        raw_email = None
+                        with open(temp_path, 'wb') as tmp_f:
+                            chunk_size = 1024 * 1024
+                            for offset in range(0, len(view), chunk_size):
+                                tmp_f.write(view[offset:offset + chunk_size])
+                        view.release()
+                        del view
+
+                        result = self._deliver_to_local_smtp(
+                            temp_path, referent_data, acc
+                        )
+                        if result.dispose_imap:
+                            # Last-line re-check before IMAP delete (DMN-6).
+                            if result.plan.skip_reason == SKIP_RELATIONSHIP_INACTIVE:
+                                self._log_left_in_place_inactive(
+                                    direction='inbound',
+                                    relationship_id=result.plan.relationship_id,
+                                    account=str(acc.get('email') or ''),
+                                    uid=uid or seq,
+                                )
+                            elif self._relationship_inactive_leave_in_place(
+                                result.plan.relationship_id,
                                 direction='inbound',
-                                relationship_id=result.plan.relationship_id,
                                 account=str(acc.get('email') or ''),
                                 uid=uid or seq,
-                            )
-                        elif self._relationship_inactive_leave_in_place(
-                            result.plan.relationship_id,
-                            direction='inbound',
-                            account=str(acc.get('email') or ''),
-                            uid=uid or seq,
-                        ):
-                            pass
-                        elif result.reprocess_on_delete_failure:
-                            if self._delete_delivered_source(
+                            ):
+                                pass
+                            elif result.reprocess_on_delete_failure:
+                                if self._delete_delivered_source(
+                                    mail,
+                                    account_id=account_id,
+                                    uid=uid,
+                                    source_message_id=result.source_message_id,
+                                ):
+                                    self._clear_imap_size_skip_entry(
+                                        account_id, uid, seq
+                                    )
+                            elif self._dispose_imap_message(
                                 mail,
-                                account_id=account_id,
-                                uid=uid,
+                                uid,
+                                num,
+                                account_email=str(acc.get('email') or ''),
                                 source_message_id=result.source_message_id,
                             ):
-                                self._clear_imap_size_skip_entry(
-                                    account_id, uid, seq
+                                self._clear_imap_size_skip_entry(account_id, uid, seq)
+                        elif result.mark_imap_seen:
+                            if uid:
+                                self._uid_store(mail, uid, '+FLAGS', '\\Seen')
+                            else:
+                                logger.error(
+                                    '[INB-3] no UID — not marking Seen '
+                                    'account_id=%s',
+                                    account_id,
                                 )
-                        elif self._dispose_imap_message(
-                            mail,
-                            uid,
-                            num,
-                            account_email=str(acc.get('email') or ''),
-                            source_message_id=result.source_message_id,
-                        ):
                             self._clear_imap_size_skip_entry(account_id, uid, seq)
-                    elif result.mark_imap_seen:
-                        if uid:
-                            self._uid_store(mail, uid, '+FLAGS', '\\Seen')
-                        else:
-                            logger.error(
-                                '[INB-3] no UID — not marking Seen '
-                                'account_id=%s',
-                                account_id,
-                            )
-                        self._clear_imap_size_skip_entry(account_id, uid, seq)
+                    finally:
+                        if temp_path is not None and temp_path.exists():
+                            try:
+                                temp_path.unlink()
+                            except OSError as unlink_err:
+                                logger.warning(
+                                    f"Failed to remove temp file {temp_path}: "
+                                    f"{unlink_err}"
+                                )
                 finally:
-                    if temp_path is not None and temp_path.exists():
-                        try:
-                            temp_path.unlink()
-                        except OSError as unlink_err:
-                            logger.warning(
-                                f"Failed to remove temp file {temp_path}: {unlink_err}"
-                            )
+                    if large_held:
+                        LARGE_MESSAGE_GATE.release()
             mail.close()
             mail.logout()
         except Exception as e:
@@ -2042,249 +2078,279 @@ class MailHandler:
             )
             return False
 
-        raw_bytes = file_path.read_bytes()
-        policy = validate_single_archive_attachment(raw_bytes)
-        if policy.is_error:
-            logger.error(
-                '[ATTACHMENT_POLICY] outbound inspection error — fail closed: %s',
-                policy.error,
-            )
-            return False
-        if policy.is_invalid:
-            if self._relationship_inactive_leave_in_place(
-                dto.relationship_id,
-                direction='outbound',
-                file=file_path.name,
-            ):
-                return False
-            reason = policy.reason or 'zero_attachments'
-            try:
-                journal_id = journal_disposed(
-                    self._passage_journal,
-                    direction=DIRECTION_OUTBOUND,
-                    disposal_reason=reason,
-                    referent_name=(dto.referent or {}).get('username')
-                    or task.referent_data.get('username'),
-                    client_name=dto.external_client_email or dto.local_client_email,
-                    local_mailbox=dto.local_client_email,
-                    external_mailbox=dto.external_client_email,
-                    received_at=received_at,
-                    source_message_id=source_message_id,
-                )
-            except Exception as exc:
-                logger.error(
-                    '[MAIL_DISPOSAL] journal write failed — not deleting: %s', exc
-                )
-                return False
-            notify_to = dto.local_referent_email
-            maybe_notify_outbound_disposal(
-                self._passage_journal,
-                journal_id,
-                direction=DIRECTION_OUTBOUND,
-                referent_name=(dto.referent or {}).get('username')
-                or task.referent_data.get('username'),
-                client_name=dto.external_client_email or dto.local_client_email,
-                notify_to=notify_to,
-                mail_from=notify_to,
-                received_at=received_at,
-                smtp_host=LOCAL_SMTP_HOST,
-                smtp_port=LOCAL_SMTP_PORT,
-            )
-            return True  # worker unlinks after dispose
-
-        rebuild_result = rebuild_outbound_message(
-            raw_bytes,
-            dto,
-            temp_dir=TEMP_DIR,
-        )
-        if not rebuild_result.success or rebuild_result.temp_path is None:
-            return False
-        rebuild_temp = rebuild_result.temp_path
-        file_path_send = rebuild_temp
-        recipients = [dto.external_client_email]
-        server = None
-
+        large_held = False
         try:
-            if self._relationship_inactive_leave_in_place(
-                dto.relationship_id,
-                direction='outbound',
-                file=file_path.name,
-            ):
-                return False
-            if not self._validate_account_settings(acc, 'smtp_encryption', 'SMTP'):
-                return False
-            logger.info(
-                f"Connecting to external SMTP {acc['smtp_host']}:{acc['smtp_port']} "
-                f"for {acc['email']}"
-            )
-            # Шаг 1: Соединение — implicit TLS (ssl), STARTTLS (tls), или plain (none)
-            smtp_encryption = acc.get('smtp_encryption')
-            if smtp_encryption == 'ssl':
-                server = smtplib.SMTP_SSL(
-                    acc['smtp_host'],
-                    int(acc['smtp_port']),
-                    timeout=SMTP_TIMEOUT,
-                    context=ssl.create_default_context(),
-                )
-                server.ehlo()
-            elif smtp_encryption == 'tls':
-                server = smtplib.SMTP(
-                    acc['smtp_host'], int(acc['smtp_port']), timeout=SMTP_TIMEOUT
-                )
-                server.ehlo()
-                if REQUIRE_TLS:
-                    if not server.has_extn('STARTTLS'):
-                        logger.error(
-                            f"STARTTLS required but not offered by "
-                            f"{acc['smtp_host']}:{acc['smtp_port']} for {acc['email']}"
-                        )
-                        server.quit()
-                        return False
-                if server.has_extn('STARTTLS'):
-                    server.starttls()
-                    server.ehlo()
-            elif smtp_encryption == 'none':
-                server = smtplib.SMTP(
-                    acc['smtp_host'], int(acc['smtp_port']), timeout=SMTP_TIMEOUT
-                )
-                server.ehlo()
-            else:
-                logger.error(
-                    f"Unknown or missing smtp_encryption "
-                    f"({smtp_encryption!r}) for account {acc['email']}"
-                )
-                return False
-            # Шаг 2: Аутентификация
-            if acc['auth_type'] == 'oauth2':
-                token = self.get_oauth2_token(acc['id'])
-                if not token:
-                    logger.error(
-                        f"Cannot obtain OAuth2 token for SMTP account {acc['email']}"
-                    )
-                    server.quit()
-                    return False
-                auth_str = f"user={acc['email']}\x01auth=Bearer {token}\x01\x01"
-                code, resp = server.docmd(
-                    'AUTH',
-                    'XOAUTH2 ' + base64.b64encode(
-                        auth_str.encode('utf-8')
-                    ).decode('utf-8')
-                )
-                if code != 235:
-                    logger.error(
-                        f"XOAUTH2 AUTH failed for {acc['email']}: {code} {resp}"
-                    )
-                    server.quit()
-                    return False
-            else:
-                login = self._plain_auth_login(acc)
-                decrypted_pass = self._plain_auth_password(acc)
-                server.login(login, decrypted_pass)
-            # Шаг 3: MAIL FROM + RCPT TO
-            code, resp = server.mail(acc['email'])
-            if code != 250:
-                logger.error(f"MAIL FROM rejected: {code} {resp}")
-                server.rset()
-                server.quit()
-                return False
-            accepted_rcpts = 0
-            rejected_rcpts = []
-            for rcpt in recipients:
-                code, resp = server.rcpt(rcpt)
-                if code not in (250, 251):
-                    logger.warning(f"RCPT TO <{rcpt}> rejected: {code} {resp}")
-                    rejected_rcpts.append((rcpt, code, resp))
-                else:
-                    accepted_rcpts += 1
-            if accepted_rcpts == 0:
-                logger.error(
-                    f"All RCPT TO rejected for {file_path_send.name}, aborting "
-                    f"DATA (no recipients accepted): {rejected_rcpts}"
-                )
-                server.rset()
-                server.quit()
-                return False
-            # Шаг 4: Потоковая передача DATA чанками
-            code, resp = server.docmd('DATA')
-            if code != 354:
-                logger.error(f"DATA command rejected: {code} {resp}")
-                server.rset()
-                server.quit()
-                return False
-            file_size = file_path_send.stat().st_size
-            sent_bytes = 0
-
-            with open(file_path_send, 'rb') as f:
-                carry = b''
-                while True:
-                    chunk = f.read(CHUNK_SIZE)
-                    if not chunk:
-                        break
-
-                    data = carry + chunk
-
-                    if len(data) > 1:
-                        send_data = data[:-1].replace(b'\n.', b'\n..')
-                        server.sock.sendall(send_data)
-                        sent_bytes += len(send_data)
-                        carry = data[-1:]
-                    else:
-                        carry = data
-
-                if carry:
-                    final_data = carry.replace(b'\n.', b'\n..')
-                    server.sock.sendall(final_data)
-                    sent_bytes += len(final_data)
-
-            server.sock.sendall(b'\r\n.\r\n')
-            code, resp = server.getreply()
-            if code != 250:
-                logger.error(
-                    f"DATA rejected: {code} {resp} "
-                    f"(sent {sent_bytes}/{file_size} bytes)"
-                )
-                server.quit()
-                return False
-            server.quit()
-            logger.info(
-                f"Email {file_path_send.name} sent via external SMTP "
-                f"({sent_bytes} bytes)"
-            )
-            # Journal before Maildir unlink (worker deletes source on True).
             try:
-                journal_delivered(
-                    self._passage_journal,
-                    direction=DIRECTION_OUTBOUND,
-                    referent_name=(dto.referent or {}).get('username')
-                    or task.referent_data.get('username'),
-                    client_name=dto.external_client_email or dto.local_client_email,
-                    local_mailbox=dto.local_client_email,
-                    external_mailbox=dto.external_client_email,
-                    received_at=received_at,
-                    source_message_id=source_message_id,
-                )
-            except Exception as exc:
+                file_byte_size = file_path.stat().st_size
+            except OSError as exc:
                 logger.error(
-                    '[MAIL_PASSAGE_JOURNAL] delivered write failed after SMTP '
-                    '— not deleting source (retry risk): %s',
+                    '[LARGE_MESSAGE_GATE] outbound size stat failed file=%s err=%s',
+                    file_path.name,
                     exc,
                 )
                 return False
-            return True
-        except Exception as e:
-            logger.error(f"SMTP delivery error for {acc['email']}: {e}")
-            if server:
+
+            if LARGE_MESSAGE_GATE.is_large(file_byte_size):
+                if not LARGE_MESSAGE_GATE.try_acquire():
+                    _log_large_message_deferred(
+                        f'large_outbound:{file_path.resolve()}',
+                        (
+                            '[LARGE_MESSAGE_GATE] outbound deferred (gate full): '
+                            'file=%s size=%s threshold=%s'
+                        ),
+                        file_path.name,
+                        file_byte_size,
+                        LARGE_MESSAGE_GATE.threshold_bytes,
+                    )
+                    return False
+                large_held = True
+
+            raw_bytes = file_path.read_bytes()
+            policy = validate_single_archive_attachment(raw_bytes)
+            if policy.is_error:
+                logger.error(
+                    '[ATTACHMENT_POLICY] outbound inspection error — fail closed: %s',
+                    policy.error,
+                )
+                return False
+            if policy.is_invalid:
+                if self._relationship_inactive_leave_in_place(
+                    dto.relationship_id,
+                    direction='outbound',
+                    file=file_path.name,
+                ):
+                    return False
+                reason = policy.reason or 'zero_attachments'
                 try:
+                    journal_id = journal_disposed(
+                        self._passage_journal,
+                        direction=DIRECTION_OUTBOUND,
+                        disposal_reason=reason,
+                        referent_name=(dto.referent or {}).get('username')
+                        or task.referent_data.get('username'),
+                        client_name=dto.external_client_email or dto.local_client_email,
+                        local_mailbox=dto.local_client_email,
+                        external_mailbox=dto.external_client_email,
+                        received_at=received_at,
+                        source_message_id=source_message_id,
+                    )
+                except Exception as exc:
+                    logger.error(
+                        '[MAIL_DISPOSAL] journal write failed — not deleting: %s', exc
+                    )
+                    return False
+                notify_to = dto.local_referent_email
+                maybe_notify_outbound_disposal(
+                    self._passage_journal,
+                    journal_id,
+                    direction=DIRECTION_OUTBOUND,
+                    referent_name=(dto.referent or {}).get('username')
+                    or task.referent_data.get('username'),
+                    client_name=dto.external_client_email or dto.local_client_email,
+                    notify_to=notify_to,
+                    mail_from=notify_to,
+                    received_at=received_at,
+                    smtp_host=LOCAL_SMTP_HOST,
+                    smtp_port=LOCAL_SMTP_PORT,
+                )
+                return True  # worker unlinks after dispose
+
+            rebuild_result = rebuild_outbound_message(
+                raw_bytes,
+                dto,
+                temp_dir=TEMP_DIR,
+            )
+            if not rebuild_result.success or rebuild_result.temp_path is None:
+                return False
+            rebuild_temp = rebuild_result.temp_path
+            file_path_send = rebuild_temp
+            recipients = [dto.external_client_email]
+            server = None
+
+            try:
+                if self._relationship_inactive_leave_in_place(
+                    dto.relationship_id,
+                    direction='outbound',
+                    file=file_path.name,
+                ):
+                    return False
+                if not self._validate_account_settings(acc, 'smtp_encryption', 'SMTP'):
+                    return False
+                logger.info(
+                    f"Connecting to external SMTP {acc['smtp_host']}:{acc['smtp_port']} "
+                    f"for {acc['email']}"
+                )
+                # Шаг 1: Соединение — implicit TLS (ssl), STARTTLS (tls), или plain (none)
+                smtp_encryption = acc.get('smtp_encryption')
+                if smtp_encryption == 'ssl':
+                    server = smtplib.SMTP_SSL(
+                        acc['smtp_host'],
+                        int(acc['smtp_port']),
+                        timeout=SMTP_TIMEOUT,
+                        context=ssl.create_default_context(),
+                    )
+                    server.ehlo()
+                elif smtp_encryption == 'tls':
+                    server = smtplib.SMTP(
+                        acc['smtp_host'], int(acc['smtp_port']), timeout=SMTP_TIMEOUT
+                    )
+                    server.ehlo()
+                    if REQUIRE_TLS:
+                        if not server.has_extn('STARTTLS'):
+                            logger.error(
+                                f"STARTTLS required but not offered by "
+                                f"{acc['smtp_host']}:{acc['smtp_port']} for {acc['email']}"
+                            )
+                            server.quit()
+                            return False
+                    if server.has_extn('STARTTLS'):
+                        server.starttls()
+                        server.ehlo()
+                elif smtp_encryption == 'none':
+                    server = smtplib.SMTP(
+                        acc['smtp_host'], int(acc['smtp_port']), timeout=SMTP_TIMEOUT
+                    )
+                    server.ehlo()
+                else:
+                    logger.error(
+                        f"Unknown or missing smtp_encryption "
+                        f"({smtp_encryption!r}) for account {acc['email']}"
+                    )
+                    return False
+                # Шаг 2: Аутентификация
+                if acc['auth_type'] == 'oauth2':
+                    token = self.get_oauth2_token(acc['id'])
+                    if not token:
+                        logger.error(
+                            f"Cannot obtain OAuth2 token for SMTP account {acc['email']}"
+                        )
+                        server.quit()
+                        return False
+                    auth_str = f"user={acc['email']}\x01auth=Bearer {token}\x01\x01"
+                    code, resp = server.docmd(
+                        'AUTH',
+                        'XOAUTH2 ' + base64.b64encode(
+                            auth_str.encode('utf-8')
+                        ).decode('utf-8')
+                    )
+                    if code != 235:
+                        logger.error(
+                            f"XOAUTH2 AUTH failed for {acc['email']}: {code} {resp}"
+                        )
+                        server.quit()
+                        return False
+                else:
+                    login = self._plain_auth_login(acc)
+                    decrypted_pass = self._plain_auth_password(acc)
+                    server.login(login, decrypted_pass)
+                # Шаг 3: MAIL FROM + RCPT TO
+                code, resp = server.mail(acc['email'])
+                if code != 250:
+                    logger.error(f"MAIL FROM rejected: {code} {resp}")
+                    server.rset()
                     server.quit()
-                except Exception:
-                    pass
-            return False
-        finally:
-            if rebuild_temp is not None:
+                    return False
+                accepted_rcpts = 0
+                rejected_rcpts = []
+                for rcpt in recipients:
+                    code, resp = server.rcpt(rcpt)
+                    if code not in (250, 251):
+                        logger.warning(f"RCPT TO <{rcpt}> rejected: {code} {resp}")
+                        rejected_rcpts.append((rcpt, code, resp))
+                    else:
+                        accepted_rcpts += 1
+                if accepted_rcpts == 0:
+                    logger.error(
+                        f"All RCPT TO rejected for {file_path_send.name}, aborting "
+                        f"DATA (no recipients accepted): {rejected_rcpts}"
+                    )
+                    server.rset()
+                    server.quit()
+                    return False
+                # Шаг 4: Потоковая передача DATA чанками
+                code, resp = server.docmd('DATA')
+                if code != 354:
+                    logger.error(f"DATA command rejected: {code} {resp}")
+                    server.rset()
+                    server.quit()
+                    return False
+                file_size = file_path_send.stat().st_size
+                sent_bytes = 0
+
+                with open(file_path_send, 'rb') as f:
+                    carry = b''
+                    while True:
+                        chunk = f.read(CHUNK_SIZE)
+                        if not chunk:
+                            break
+
+                        data = carry + chunk
+
+                        if len(data) > 1:
+                            send_data = data[:-1].replace(b'\n.', b'\n..')
+                            server.sock.sendall(send_data)
+                            sent_bytes += len(send_data)
+                            carry = data[-1:]
+                        else:
+                            carry = data
+
+                    if carry:
+                        final_data = carry.replace(b'\n.', b'\n..')
+                        server.sock.sendall(final_data)
+                        sent_bytes += len(final_data)
+
+                server.sock.sendall(b'\r\n.\r\n')
+                code, resp = server.getreply()
+                if code != 250:
+                    logger.error(
+                        f"DATA rejected: {code} {resp} "
+                        f"(sent {sent_bytes}/{file_size} bytes)"
+                    )
+                    server.quit()
+                    return False
+                server.quit()
+                logger.info(
+                    f"Email {file_path_send.name} sent via external SMTP "
+                    f"({sent_bytes} bytes)"
+                )
+                # Journal before Maildir unlink (worker deletes source on True).
                 try:
-                    rebuild_temp.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                    journal_delivered(
+                        self._passage_journal,
+                        direction=DIRECTION_OUTBOUND,
+                        referent_name=(dto.referent or {}).get('username')
+                        or task.referent_data.get('username'),
+                        client_name=dto.external_client_email or dto.local_client_email,
+                        local_mailbox=dto.local_client_email,
+                        external_mailbox=dto.external_client_email,
+                        received_at=received_at,
+                        source_message_id=source_message_id,
+                    )
+                except Exception as exc:
+                    logger.error(
+                        '[MAIL_PASSAGE_JOURNAL] delivered write failed after SMTP '
+                        '— not deleting source (retry risk): %s',
+                        exc,
+                    )
+                    return False
+                return True
+            except Exception as e:
+                logger.error(f"SMTP delivery error for {acc['email']}: {e}")
+                if server:
+                    try:
+                        server.quit()
+                    except Exception:
+                        pass
+                return False
+            finally:
+                if rebuild_temp is not None:
+                    try:
+                        rebuild_temp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        finally:
+            if large_held:
+                LARGE_MESSAGE_GATE.release()
 def _shutdown_remaining_seconds(deadline: float) -> float:
     """Seconds left until monotonic shutdown deadline (0 if expired)."""
     return max(0.0, deadline - time.monotonic())

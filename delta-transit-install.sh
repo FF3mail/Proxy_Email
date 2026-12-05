@@ -112,6 +112,7 @@ DAEMON_RUNTIME_MODULES=(
     "./mail_passage_journal.py"
     "./mail_disposal.py"
     "./referent_notify.py"
+    "./large_message_gate.py"
 )
 
 REQUIRED_FILES=(

@@ -43,6 +43,8 @@ python3 -c "import configparser; c=configparser.ConfigParser(); c.read('/etc/mai
 | Переменная | По умолчанию | Назначение |
 |------------|--------------|------------|
 | `MAX_INBOUND_MESSAGE_BYTES` | 209715200 (200 MiB) | Макс. размер входящего письма с IMAP |
+| `LARGE_MESSAGE_THRESHOLD_BYTES` | 20971520 (20 MiB) | Размер «большого» письма для ограничения параллельной обработки (NFR-2): строго больше порога |
+| `LARGE_MESSAGE_MAX_CONCURRENT` | 2 | Одновременно обрабатываемых больших писем (входящих и исходящих суммарно) |
 
 Пример override:
 
