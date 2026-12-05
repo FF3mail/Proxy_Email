@@ -32,7 +32,7 @@ def _import_with_setup_logging_side_effect_guards():
     prior_level = root.level
 
     makedirs_mock = mock.Mock()
-    rotating_mock = mock.Mock()
+    watched_mock = mock.Mock()
     stream_mock = mock.Mock()
     _orig_add_handler = logging.Logger.addHandler
     add_handler_mock = mock.Mock()
@@ -42,7 +42,7 @@ def _import_with_setup_logging_side_effect_guards():
         return _orig_add_handler(self, hdlr)
 
     with mock.patch('os.makedirs', makedirs_mock):
-        with mock.patch('logging.handlers.RotatingFileHandler', rotating_mock):
+        with mock.patch('logging.handlers.WatchedFileHandler', watched_mock):
             with mock.patch('logging.StreamHandler', stream_mock):
                 with mock.patch.object(logging.Logger, 'addHandler', _add_handler):
                     mod = _import_fresh_daemon_module()
@@ -52,7 +52,7 @@ def _import_with_setup_logging_side_effect_guards():
         'prior_handlers': prior_handlers,
         'prior_level': prior_level,
         'makedirs_mock': makedirs_mock,
-        'rotating_mock': rotating_mock,
+        'watched_mock': watched_mock,
         'stream_mock': stream_mock,
         'add_handler_mock': add_handler_mock,
     }
@@ -66,7 +66,7 @@ class Issue159DaemonImportLazyLoggingTests(unittest.TestCase):
         root = logging.getLogger()
 
         result['makedirs_mock'].assert_not_called()
-        result['rotating_mock'].assert_not_called()
+        result['watched_mock'].assert_not_called()
         result['stream_mock'].assert_not_called()
         result['add_handler_mock'].assert_not_called()
 
