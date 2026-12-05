@@ -114,11 +114,10 @@ class ConstantsTest(unittest.TestCase):
         self.assertNotIn('svg', IMAGE_EXTENSIONS)
         self.assertEqual(MAX_INBOUND_ATTACHMENTS, 20)
 
-    def test_outbound_still_rejects_images(self) -> None:
-        r = validate_single_archive_attachment(_msg(['photo.png'], subject='photo.png'))
-        self.assertTrue(r.is_invalid)
-        self.assertEqual(r.reason, DISPOSAL_EXTENSION)
-        self.assertNotIn('png', APPROVED_ARCHIVE_EXTENSIONS)
+    def test_outbound_accepts_images_same_as_inbound(self) -> None:
+        r = validate_single_archive_attachment(_msg(['photo.png'], subject='unrelated'))
+        self.assertTrue(r.is_ok)
+        self.assertEqual(r.filename, 'photo.png')
 
 
 class CheckInboundSubjectTest(unittest.TestCase):
