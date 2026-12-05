@@ -201,9 +201,7 @@ def setup_logging() -> logging.Logger:
     fmt = _UtcOffsetLogFormatter(
         '%(asctime)s [%(levelname)s] (%(threadName)s) %(message)s',
     )
-    handler = logging.handlers.RotatingFileHandler(
-        LOG_FILE, maxBytes=10485760, backupCount=5, encoding='utf-8'
-    )
+    handler = logging.handlers.WatchedFileHandler(LOG_FILE, encoding='utf-8')
     handler.setFormatter(fmt)
     root_logger = logging.getLogger()
     root_logger.setLevel(logging.INFO)
