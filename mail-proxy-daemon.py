@@ -156,6 +156,62 @@ LARGE_MESSAGE_GATE = build_large_message_gate()
 # See supervisor_db.py (never SET SESSION — shared pool serves workers).
 # Директория для временных файлов демона
 TEMP_DIR = '/var/spool/mail-proxy/tmp'
+# NFR-10 / DEV-57: stale temp files older than 24 h, startup + hourly cleanup.
+TEMP_CLEANUP_MAX_AGE_SEC = 24 * 3600
+TEMP_CLEANUP_INTERVAL_SEC = 3600
+_temp_cleanup_time_fn = time.time
+
+
+def cleanup_stale_temp_files(
+    temp_dir: str = TEMP_DIR,
+    *,
+    max_age_sec: float = TEMP_CLEANUP_MAX_AGE_SEC,
+    now: Optional[float] = None,
+) -> int:
+    """Remove regular files directly under temp_dir with mtime older than max_age_sec.
+
+    Skips directories, does not recurse, does not follow symlinks.
+    Per-file errors are logged at WARNING; the pass always completes.
+    """
+    if now is None:
+        now = _temp_cleanup_time_fn()
+    removed = 0
+    try:
+        entries = os.scandir(temp_dir)
+    except FileNotFoundError:
+        logger.warning('TEMP cleanup: directory missing: %s', temp_dir)
+        return 0
+    except OSError as exc:
+        logger.warning(
+            'TEMP cleanup: cannot scan %s: %s', temp_dir, exc,
+        )
+        return 0
+    with entries:
+        for entry in entries:
+            try:
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                st = entry.stat(follow_symlinks=False)
+            except OSError as exc:
+                logger.warning(
+                    'TEMP cleanup: skip %s: %s', entry.name, exc,
+                )
+                continue
+            if now - st.st_mtime <= max_age_sec:
+                continue
+            try:
+                os.unlink(entry.path)
+                removed += 1
+            except OSError as exc:
+                logger.warning(
+                    'TEMP cleanup: could not remove %s: %s', entry.name, exc,
+                )
+    logger.info(
+        'TEMP cleanup: removed %d stale file(s) from %s',
+        removed,
+        temp_dir,
+    )
+    return removed
 # Default maximum inbound message size in bytes.
 # Aligned with configure_limits.sh (~200 MiB on the wire).
 # Runtime override: MAX_INBOUND_MESSAGE_BYTES=104857600
@@ -2855,6 +2911,7 @@ class ProxyDaemon:
     """
     def __init__(self):
         self._ensure_temp_dir()
+        self._last_temp_cleanup_at: float = 0.0
         self._db = Database()
         self._cryptor = Cryptor()
         self._stop_event = threading.Event()
@@ -2926,9 +2983,21 @@ class ProxyDaemon:
         # затем посылает SIGUSR1 — демон переоткрывает дескриптор на новый файл.
         signal.signal(signal.SIGUSR1, self._handle_log_reopen)
 
+    def _run_temp_cleanup_pass(self) -> None:
+        """NFR-10: remove stale files in TEMP_DIR; updates last-cleanup timestamp."""
+        cleanup_stale_temp_files(TEMP_DIR)
+        self._last_temp_cleanup_at = _temp_cleanup_time_fn()
+
+    def _maybe_run_hourly_temp_cleanup(self) -> None:
+        now = _temp_cleanup_time_fn()
+        if now - self._last_temp_cleanup_at < TEMP_CLEANUP_INTERVAL_SEC:
+            return
+        self._run_temp_cleanup_pass()
+
     def start(self) -> None:
         """Запускает все компоненты демона и входит в главный цикл супервизора."""
         logger.info("Initializing ProxyDaemon components...")
+        self._run_temp_cleanup_pass()
         # Шаг 1: Запускаем пулы воркеров
         self._imap_pool.start()
         self._smtp_pool.start()
@@ -2966,6 +3035,7 @@ class ProxyDaemon:
         while not self._stop_event.is_set():
             if self._past_shutdown_deadline():
                 break
+            self._maybe_run_hourly_temp_cleanup()
             try:
                 self._sync_database_state()
             except Exception as e:
