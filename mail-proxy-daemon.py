@@ -182,13 +182,24 @@ GCM_PREFIX = 'gcm:'
 GCM_NONCE_LENGTH = 12
 GCM_TAG_LENGTH = 16
 EXPECTED_KEY_HEX_LENGTH = 64
+
+
+class _UtcOffsetLogFormatter(logging.Formatter):
+    """UTC log timestamps with explicit +00:00 offset (NFR-12 / ACC-100)."""
+
+    def formatTime(
+        self, record: logging.LogRecord, datefmt: str | None = None
+    ) -> str:
+        dt = datetime.fromtimestamp(record.created, tz=timezone.utc)
+        return dt.strftime('%Y-%m-%dT%H:%M:%S+00:00')
+
+
 # Настройка логирования
 def setup_logging() -> logging.Logger:
     log_dir = os.path.dirname(LOG_FILE)
     os.makedirs(log_dir, mode=0o750, exist_ok=True)
-    fmt = logging.Formatter(
+    fmt = _UtcOffsetLogFormatter(
         '%(asctime)s [%(levelname)s] (%(threadName)s) %(message)s',
-        datefmt='%Y-%m-%d %H:%M:%S'
     )
     handler = logging.handlers.RotatingFileHandler(
         LOG_FILE, maxBytes=10485760, backupCount=5, encoding='utf-8'

@@ -50,6 +50,79 @@ function resolvePanelLogPath(string $source): ?string
     return $expected;
 }
 
+/**
+ * Infer log level from message text (PHP web_admin.log lines have no explicit level).
+ */
+function detectPanelLogLevel(string $msg): string
+{
+    $upper = strtoupper($msg);
+    if (str_contains($upper, 'ERROR') || str_contains($upper, 'CRITICAL')) {
+        return 'ERROR';
+    }
+    if (str_contains($upper, 'WARN') || str_contains($upper, 'FAIL')) {
+        return 'WARNING';
+    }
+    return 'INFO';
+}
+
+/**
+ * Parse one daemon or web_admin.log line (monitor + dashboard).
+ *
+ * @return array{ts: string, level: string, message: string}|null
+ */
+function parseLogLine(string $line): ?array
+{
+    $line = trim($line);
+    if ($line === '') {
+        return null;
+    }
+
+    if (preg_match(
+        '/^\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00)\]\s+(.+)$/s',
+        $line,
+        $m
+    )) {
+        $msg = $m[2];
+        return ['ts' => $m[1], 'level' => detectPanelLogLevel($msg), 'message' => $msg];
+    }
+
+    if (preg_match(
+        '/^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]\s+(.+)$/s',
+        $line,
+        $m
+    )) {
+        $msg = $m[2];
+        return ['ts' => $m[1], 'level' => detectPanelLogLevel($msg), 'message' => $msg];
+    }
+
+    if (preg_match(
+        '/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00) \[([A-Z]+)\] \([^)]+\) (.+)$/s',
+        $line,
+        $m
+    )) {
+        return ['ts' => $m[1], 'level' => $m[2], 'message' => $m[3]];
+    }
+
+    if (preg_match(
+        '/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) \[([A-Z]+)\] \([^)]+\) (.+)$/s',
+        $line,
+        $m
+    )) {
+        return ['ts' => $m[1], 'level' => $m[2], 'message' => $m[3]];
+    }
+
+    // Legacy mismatch (DEV-64): not produced by current mail-proxy-daemon.py
+    if (preg_match(
+        '/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d+\s+(DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+\S+:\s+(.+)$/s',
+        $line,
+        $m
+    )) {
+        return ['ts' => $m[1], 'level' => strtoupper($m[2]), 'message' => $m[3]];
+    }
+
+    return null;
+}
+
 function normalizePanelLogLines(int $lines): int
 {
     if ($lines < PANEL_LOG_LINES_MIN) {

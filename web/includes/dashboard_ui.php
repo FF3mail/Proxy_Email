@@ -9,6 +9,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/panel_daemon_status.php';
 require_once __DIR__ . '/panel_service_status.php';
 require_once __DIR__ . '/log_tail.php';
+require_once __DIR__ . '/log_viewer.php';
 require_once __DIR__ . '/internet_status.php';
 require_once __DIR__ . '/system_info.php';
 require_once __DIR__ . '/dashboard_world_clocks.php';
@@ -231,24 +232,7 @@ function dashboardRecentLogIssues(int $limit = 5): array
         if ($line === '') {
             continue;
         }
-        $parsed = null;
-        if (preg_match(
-            '/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d+\s+(DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+\S+:\s+(.+)$/s',
-            $line,
-            $m
-        )) {
-            $parsed = ['ts' => $m[1], 'level' => strtoupper($m[2]), 'message' => $m[3]];
-        } elseif (preg_match('/^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]\s+(.+)$/s', $line, $m)) {
-            $msg = $m[2];
-            $upper = strtoupper($msg);
-            $level = 'INFO';
-            if (str_contains($upper, 'ERROR') || str_contains($upper, 'CRITICAL')) {
-                $level = 'ERROR';
-            } elseif (str_contains($upper, 'WARN') || str_contains($upper, 'FAIL')) {
-                $level = 'WARNING';
-            }
-            $parsed = ['ts' => $m[1], 'level' => $level, 'message' => $msg];
-        }
+        $parsed = parseLogLine($line);
         if ($parsed === null) {
             continue;
         }
