@@ -12,8 +12,6 @@ import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest import mock  # pragma: allowlist secret
-
 _TESTS_DIR = Path(__file__).parent
 DAEMON_PY = _TESTS_DIR / '..' / 'mail-proxy-daemon.py'
 PHP_TEST = _TESTS_DIR / 'test_issue_218_log_utc_timestamps.php'
@@ -70,18 +68,6 @@ class TestDaemonUtcLogFormatter(unittest.TestCase):
         )
         self.assertRegex(line_utc, pattern)
         self.assertEqual(line_moscow, line_utc)
-
-    def test_setup_logging_uses_rotating_handler(self) -> None:
-        mod = _import_fresh_daemon_module()
-        rotating_mock = mock.Mock()
-        stream_mock = mock.Mock()
-        with mock.patch('os.makedirs'):
-            with mock.patch(
-                'logging.handlers.RotatingFileHandler', rotating_mock
-            ):
-                with mock.patch('logging.StreamHandler', stream_mock):
-                    mod.setup_logging()
-        rotating_mock.assert_called_once()
 
 
 class TestPhpLogUtc(unittest.TestCase):

@@ -49,14 +49,24 @@ assert_true(
     'parse daemon legacy space ts'
 );
 
-// --- writeLog under non-UTC timezone ---
+// --- writeLog under non-UTC timezone (skip if log dir not writable, as on some agents) ---
+$logDir = '/var/log/mail-proxy';
+$logWritable = is_dir($logDir) && is_writable($logDir);
+if (!$logWritable) {
+    $logWritable = @mkdir($logDir, 0750, true) && is_writable($logDir);
+}
+if (!$logWritable) {
+    echo "SKIP: log dir not writable\n";
+    exit($failures > 0 ? 1 : 0);
+}
+
 $priorTz = ini_get('date.timezone');
 ini_set('date.timezone', 'Europe/Moscow');
 
 $marker = 'ISSUE218-WRITETEST-' . bin2hex(random_bytes(4));
 writeLog($marker);
 
-$logPath = '/var/log/mail-proxy/web_admin.log';
+$logPath = $logDir . '/web_admin.log';
 $lastLine = '';
 if (is_readable($logPath)) {
     $content = file($logPath, FILE_IGNORE_NEW_LINES);
