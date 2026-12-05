@@ -206,7 +206,7 @@ function writeLog(string $message): void
             @chmod($file, 0640);
         }
 
-        $line = '[' . date('Y-m-d H:i:s') . '] ' . $message . PHP_EOL;
+        $line = '[' . gmdate('Y-m-d\TH:i:s+00:00') . '] ' . $message . PHP_EOL;
 
         $result = @file_put_contents(
             $file,

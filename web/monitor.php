@@ -50,65 +50,6 @@ const DAEMON_SERVICE_NAME = 'mail-proxy';
 // ============================================================
 
 /**
- * Парсит одну строку лога и возвращает структурированный массив.
- * Обрабатывает оба формата: PHP-панель и Python-демон.
- *
- * PHP-формат:  [2025-01-15 14:23:01] сообщение
- * Python-формат: 2025-01-15 14:23:01,123 ERROR mail_proxy.daemon: сообщение
- *
- * @param string $line  Строка лога
- * @return array{ts: string, level: string, message: string}|null
- */
-function parseLogLine(string $line): ?array
-{
-    $line = trim($line);
-    if ($line === '') {
-        return null;
-    }
-
-    // Формат PHP-панели: [YYYY-MM-DD HH:MM:SS] сообщение
-    if (preg_match(
-        '/^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]\s+(.+)$/s',
-        $line,
-        $m
-    )) {
-        $msg   = $m[2];
-        $level = detectLevel($msg);
-        return ['ts' => $m[1], 'level' => $level, 'message' => $msg];
-    }
-
-    // Формат Python-демона: YYYY-MM-DD HH:MM:SS,mmm LEVEL logger: сообщение
-    if (preg_match(
-        '/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d+\s+(DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+\S+:\s+(.+)$/s',
-        $line,
-        $m
-    )) {
-        return ['ts' => $m[1], 'level' => strtoupper($m[2]), 'message' => $m[3]];
-    }
-
-    return null;
-}
-
-/**
- * Определяет уровень события по ключевым словам в тексте сообщения.
- * Используется для PHP-формата, где уровень не выводится явно.
- *
- * @param string $msg  Текст сообщения
- * @return string      Уровень: ERROR | WARNING | INFO
- */
-function detectLevel(string $msg): string
-{
-    $upper = strtoupper($msg);
-    if (str_contains($upper, 'ERROR') || str_contains($upper, 'CRITICAL')) {
-        return 'ERROR';
-    }
-    if (str_contains($upper, 'WARN') || str_contains($upper, 'FAIL')) {
-        return 'WARNING';
-    }
-    return 'INFO';
-}
-
-/**
  * Загружает и парсит все строки из лог-файла.
  * Возвращает только строки соответствующие фильтру уровней/ключевых слов.
  *
