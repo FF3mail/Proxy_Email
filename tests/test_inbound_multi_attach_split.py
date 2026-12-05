@@ -67,7 +67,7 @@ def _msg(
     subject: str | None = None,
     subject_header=None,
 ) -> bytes:
-    """Build message; default Subject = space-joined ARCHIVE names only (D7)."""
+    """Build message; default Subject = comma-joined ARCHIVE names only (D7)."""
     mixed = MIMEMultipart('mixed', policy=policy.SMTP)
     mixed['From'] = 'client-a@lab-a.example.test'
     mixed['To'] = 'referent-a@lab-a.example.test'
@@ -82,7 +82,7 @@ def _msg(
     elif subject is not None:
         mixed['Subject'] = subject
     else:
-        mixed['Subject'] = ' '.join(archives) if archives else 'no-check'
+        mixed['Subject'] = ','.join(archives) if archives else 'no-check'
     mixed.attach(MIMEText('', 'plain', 'utf-8', policy=policy.SMTP))
     for name in names:
         _attach(mixed, name)
@@ -132,38 +132,83 @@ class CheckInboundSubjectTest(unittest.TestCase):
 
     def test_order_irrelevant(self) -> None:
         names = ['a.zip', 'b.rar']
-        self.assertTrue(check_inbound_subject('a.zip b.rar', names)[0])
-        self.assertTrue(check_inbound_subject('b.rar a.zip', names)[0])
+        self.assertTrue(check_inbound_subject('a.zip,b.rar', names)[0])
+        self.assertTrue(check_inbound_subject('b.rar,a.zip', names)[0])
+        self.assertTrue(check_inbound_subject('a.zip ,  b.rar', names)[0])
+
+    def test_space_separator_rejected(self) -> None:
+        names = ['a.zip', 'b.rar']
+        self.assertFalse(check_inbound_subject('a.zip b.rar', names)[0])
 
     def test_missing_extra_dup_text(self) -> None:
         names = ['a.zip', 'b.rar']
         self.assertFalse(check_inbound_subject('a.zip', names)[0])
-        self.assertFalse(check_inbound_subject('a.zip b.rar c.zip', names)[0])
-        self.assertFalse(check_inbound_subject('a.zip a.zip', names)[0])
-        self.assertFalse(check_inbound_subject('a.zip fyi', names)[0])
+        self.assertFalse(check_inbound_subject('a.zip,b.rar,c.zip', names)[0])
+        self.assertFalse(check_inbound_subject('a.zip,a.zip', names)[0])
+        self.assertFalse(check_inbound_subject('a.zip,fyi', names)[0])
+        self.assertFalse(check_inbound_subject('a.zip,,b.rar', names)[0])
+        self.assertFalse(check_inbound_subject('a.zip,b.rar,', names)[0])
 
     def test_duplicate_archives(self) -> None:
         names = ['a.zip', 'a.zip']
-        self.assertTrue(check_inbound_subject('a.zip a.zip', names)[0])
+        self.assertTrue(check_inbound_subject('a.zip,a.zip', names)[0])
         self.assertFalse(check_inbound_subject('a.zip', names)[0])
 
     def test_names_with_spaces_and_cyrillic(self) -> None:
         names = ['Отчёт за май.zip', 'b.rar']
         self.assertTrue(
-            check_inbound_subject('b.rar Отчёт за май.zip', names)[0]
+            check_inbound_subject('b.rar,Отчёт за май.zip', names)[0]
         )
         self.assertTrue(
-            check_inbound_subject('Отчёт за май.zip b.rar', names)[0]
+            check_inbound_subject('Отчёт за май.zip,b.rar', names)[0]
         )
 
-    def test_ambiguous_prefix_names(self) -> None:
+    def test_similar_names_unambiguous_with_commas(self) -> None:
         names = ['a.zip', 'a.zip.zip']
-        self.assertTrue(check_inbound_subject('a.zip.zip a.zip', names)[0])
-        self.assertTrue(check_inbound_subject('a.zip a.zip.zip', names)[0])
+        self.assertTrue(check_inbound_subject('a.zip.zip,a.zip', names)[0])
+        self.assertTrue(check_inbound_subject('a.zip,a.zip.zip', names)[0])
         self.assertFalse(check_inbound_subject('a.zip', names)[0])
+
+    def test_single_archive_comma_in_name_ok(self) -> None:
+        names = ['a,b.zip']
+        self.assertTrue(check_inbound_subject('a,b.zip', names)[0])
+
+    def test_multi_archive_comma_in_name_rejected(self) -> None:
+        names = ['a,b.zip', 'c.zip']
+        self.assertFalse(check_inbound_subject('a,b.zip,c.zip', names)[0])
 
     def test_empty_archive_list_ok(self) -> None:
         self.assertTrue(check_inbound_subject('anything', [])[0])
+
+
+class Acc46InboundSubjectCommaTest(unittest.TestCase):
+    """ACC-46: comma-separated archive names in inbound Subject."""
+
+    def test_acc46_mail_1_two_archives_spaces_in_name(self) -> None:
+        names = ['a.zip', 'b c.zip']
+        self.assertTrue(
+            check_inbound_subject('b c.zip,  a.zip', names)[0]
+        )
+
+    def test_acc46_mail_2_space_separator_no_comma(self) -> None:
+        names = ['a.zip', 'b c.zip']
+        self.assertFalse(check_inbound_subject('a.zip b c.zip', names)[0])
+
+    def test_acc46_mail_3_two_same_archive_one_name_in_subject(self) -> None:
+        names = ['a.zip', 'a.zip']
+        self.assertFalse(check_inbound_subject('a.zip', names)[0])
+
+    def test_acc46_mail_4_two_same_archive_both_listed(self) -> None:
+        names = ['a.zip', 'a.zip']
+        self.assertTrue(check_inbound_subject('a.zip, a.zip', names)[0])
+
+    def test_acc46_mail_5_comma_in_filename_multi_archive(self) -> None:
+        names = ['a,b.zip', 'c.zip']
+        self.assertFalse(check_inbound_subject('a,b.zip, c.zip', names)[0])
+
+    def test_three_archives_duplicate_name_twice(self) -> None:
+        names = ['a.zip', 'a.zip', 'b.zip']
+        self.assertTrue(check_inbound_subject('a.zip,b.zip,a.zip', names)[0])
 
 
 class ClassifySubjectRulesTest(unittest.TestCase):
@@ -200,11 +245,11 @@ class ClassifySubjectRulesTest(unittest.TestCase):
     def test_two_archives_order_and_mismatch(self) -> None:
         self.assertTrue(
             classify_inbound_attachments(
-                _msg(['a.zip', 'b.rar'], subject='b.rar a.zip')
+                _msg(['a.zip', 'b.rar'], subject='b.rar,a.zip')
             ).may_deliver
         )
         bad = classify_inbound_attachments(
-            _msg(['a.zip', 'b.rar'], subject='a.zip fyi')
+            _msg(['a.zip', 'b.rar'], subject='a.zip,fyi')
         )
         self.assertEqual(bad.reason, DISPOSAL_SUBJECT)
 
@@ -215,7 +260,7 @@ class ClassifySubjectRulesTest(unittest.TestCase):
         self.assertTrue(ok.may_deliver)
         self.assertEqual(ok.deliver_indexes, (0, 1))
         bad = classify_inbound_attachments(
-            _msg(['a.zip', 'pic.jpg'], subject='a.zip pic.jpg')
+            _msg(['a.zip', 'pic.jpg'], subject='a.zip,pic.jpg')
         )
         self.assertEqual(bad.reason, DISPOSAL_SUBJECT)
         self.assertIn('expected=', bad.detail or '')
@@ -248,7 +293,7 @@ class ClassifySubjectRulesTest(unittest.TestCase):
         raw = (
             b'From: client-a@lab-a.example.test\r\n'
             b'To: referent-a@lab-a.example.test\r\n'
-            b'Subject: a.zip\r\n b.rar\r\n'
+            b'Subject: a.zip,\r\n b.rar\r\n'
             b'MIME-Version: 1.0\r\n'
             b'Content-Type: multipart/mixed; boundary="bnd"\r\n'
             b'\r\n'
@@ -272,7 +317,7 @@ class ClassifySubjectRulesTest(unittest.TestCase):
     def test_twenty_files_long_subject(self) -> None:
         names = [f'file{i:02d}.zip' for i in range(20)]
         # reverse order in subject
-        subj = ' '.join(reversed(names))
+        subj = ','.join(reversed(names))
         c = classify_inbound_attachments(_msg(names, subject=subj))
         self.assertTrue(c.may_deliver)
         self.assertEqual(c.total_count, 20)
@@ -406,7 +451,7 @@ class ChildSubjectD8Test(unittest.TestCase):
         self.assertEqual(safe, 'nameInjected: yes.zip')
 
     def test_identical_filenames_same_subjects(self) -> None:
-        raw = _msg(['same.zip', 'same.zip'], subject='same.zip same.zip')
+        raw = _msg(['same.zip', 'same.zip'], subject='same.zip,same.zip')
         with tempfile.TemporaryDirectory() as tmp:
             fan = rebuild_inbound_fanout(
                 raw, _dto(tmp), temp_dir=tmp, approved_part_indexes=(0, 1)
@@ -547,7 +592,7 @@ class DaemonInbound792dTest(unittest.TestCase):
             maildir.mkdir()
             path = Path(tmp) / 'm.eml'
             path.write_bytes(
-                _msg(['a.zip', 'pic.jpg'], subject='a.zip pic.jpg')
+                _msg(['a.zip', 'pic.jpg'], subject='a.zip,pic.jpg')
             )
             handler, journal = self._handler(maildir)
             result = self._deliver(handler, path)
@@ -827,10 +872,10 @@ class SubjectNormalizeE2Test(unittest.TestCase):
         ok, _, _ = check_inbound_subject(nfd, [nfc])
         self.assertTrue(ok)
 
-    def test_double_spaces_and_tab(self) -> None:
-        ok, _, _ = check_inbound_subject('a.zip\tb.zip', ['a.zip', 'b.zip'])
+    def test_comma_spacing_and_tab(self) -> None:
+        ok, _, _ = check_inbound_subject('a.zip,\tb.zip', ['a.zip', 'b.zip'])
         self.assertTrue(ok)
-        ok2, _, _ = check_inbound_subject('a.zip  b.zip', ['a.zip', 'b.zip'])
+        ok2, _, _ = check_inbound_subject('a.zip ,  b.zip', ['a.zip', 'b.zip'])
         self.assertTrue(ok2)
         # filename with two spaces matches collapsed subject
         ok3, exp, _ = check_inbound_subject('report.zip', ['report  .zip'.replace('  ', '  ')])
@@ -865,7 +910,7 @@ class EnumeratorAlignE5Test(unittest.TestCase):
                 _part('a.zip'),
                 _part('sig.png', disposition='inline', maintype='image', subtype='png'),
             ],
-            subject='a.zip a.zip',
+            subject='a.zip,a.zip',
         )
         msg = __import__('email').message_from_bytes(raw, policy=policy.default)
         enumerated = enumerate_attachable_parts(msg)
