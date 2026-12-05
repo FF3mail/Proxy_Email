@@ -184,7 +184,58 @@ function startPanelSession(): void
     session_start();
 }
 
-function writeLog(string $message): void
+/**
+ * Sanitize one web_admin.log field (login or IP): strip controls, cap length.
+ */
+function sanitizeWebAdminLogField(string $value, int $maxLen): string
+{
+    $value = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u', '', $value) ?? '';
+    if (strlen($value) > $maxLen) {
+        $value = substr($value, 0, $maxLen);
+    }
+
+    return $value;
+}
+
+/**
+ * Normalize the human-readable part of a web_admin.log line (single physical line).
+ */
+function sanitizeWebAdminLogMessage(string $message): string
+{
+    $message = str_replace(["\r\n", "\r", "\n", "\t"], ' ', $message);
+    $message = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u', '', $message) ?? '';
+
+    return trim($message);
+}
+
+/**
+ * Build message body plus SEC-14 operator login and client IP suffix (no timestamp).
+ */
+function buildWebAdminLogLine(string $message, ?string $actorLogin = null): string
+{
+    $message = sanitizeWebAdminLogMessage($message);
+
+    $login = '-';
+    if ($actorLogin !== null && $actorLogin !== '') {
+        $login = sanitizeWebAdminLogField($actorLogin, 64);
+    } elseif (session_status() === PHP_SESSION_ACTIVE) {
+        $fromSession = (string)($_SESSION['admin_username_display'] ?? '');
+        if ($fromSession !== '') {
+            $login = sanitizeWebAdminLogField($fromSession, 64);
+        }
+    }
+    $loginEscaped = str_replace("'", "\\'", $login);
+
+    $ip = '-';
+    $rawIp = getClientIp();
+    if ($rawIp !== '') {
+        $ip = sanitizeWebAdminLogField($rawIp, 45);
+    }
+
+    return $message . " user='{$loginEscaped}' ip={$ip}";
+}
+
+function writeLog(string $message, ?string $actorLogin = null): void
 {
     $directory = '/var/log/mail-proxy';
     $file = $directory . '/web_admin.log';
@@ -206,7 +257,8 @@ function writeLog(string $message): void
             @chmod($file, 0640);
         }
 
-        $line = '[' . gmdate('Y-m-d\TH:i:s+00:00') . '] ' . $message . PHP_EOL;
+        $line = '[' . gmdate('Y-m-d\TH:i:s+00:00') . '] '
+            . buildWebAdminLogLine($message, $actorLogin) . PHP_EOL;
 
         $result = @file_put_contents(
             $file,

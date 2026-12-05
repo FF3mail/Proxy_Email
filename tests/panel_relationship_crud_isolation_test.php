@@ -30,7 +30,7 @@ require_once $root . '/web/includes/relationship_editor.php';
 require_once $root . '/web/includes/referent_activation.php';
 
 if (!function_exists('writeLog')) {
-    function writeLog(string $message): void
+    function writeLog(string $message, ?string $actorLogin = null): void
     {
     }
 }

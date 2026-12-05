@@ -158,7 +158,7 @@ function handlePasswordChangeSubmit(): void
         $tooLong = $new !== '' && strlen($new) > 72;
         $current = '';
         $new = '';
-        writeLog("Panel password_change rejected for user='{$user}' ip={$ip} reason=invalid_input");
+        writeLog('Panel password_change rejected reason=invalid_input');
         setFlash('error', $tooLong ? __('password.too_long') : __('password.invalid'));
         redirectTo('password_change');
     }
@@ -166,7 +166,7 @@ function handlePasswordChangeSubmit(): void
     $user = panelLoginNormalizeLogin($user);
 
     if (!panelLoginThrottleBegin($user, $ip)) {
-        writeLog("Panel password_change rejected for user='{$user}' ip={$ip} reason=throttle_lock");
+        writeLog('Panel password_change rejected reason=throttle_lock');
         setFlash('error', __('auth.login_unavailable'));
         redirectTo('password_change');
     }
@@ -174,12 +174,12 @@ function handlePasswordChangeSubmit(): void
     try {
         if (!panelLoginThrottleAllow($user, $ip)) {
             if (!panelLoginThrottleRegisterBlocked($user, $ip)) {
-                writeLog("Panel password_change rejected for user='{$user}' ip={$ip} reason=failure_record");
+                writeLog('Panel password_change rejected reason=failure_record');
                 setFlash('error', __('auth.login_unavailable'));
                 panelLoginThrottleEnd($user, $ip);
                 redirectTo('password_change');
             }
-            writeLog("Panel password_change rejected for user='{$user}' ip={$ip} reason=throttled");
+            writeLog('Panel password_change rejected reason=throttled');
             setFlash('error', __('auth.login_locked'));
             panelLoginThrottleEnd($user, $ip);
             redirectTo('password_change');
@@ -189,19 +189,19 @@ function handlePasswordChangeSubmit(): void
             $current = '';
             $new = '';
             if (!panelLoginThrottleRegisterFailure($user, $ip)) {
-                writeLog("Panel password_change rejected for user='{$user}' ip={$ip} reason=failure_record");
+                writeLog('Panel password_change rejected reason=failure_record');
                 setFlash('error', __('auth.login_unavailable'));
                 panelLoginThrottleEnd($user, $ip);
                 redirectTo('password_change');
             }
-            writeLog("Panel password_change rejected for user='{$user}' ip={$ip} reason=bad_current");
+            writeLog('Panel password_change rejected reason=bad_current');
             setFlash('error', __('password.bad_current'));
             panelLoginThrottleEnd($user, $ip);
             redirectTo('password_change');
         }
 
         if (!panelLoginThrottleClear($user, $ip)) {
-            writeLog("Panel password_change rejected for user='{$user}' ip={$ip} reason=failure_record");
+            writeLog('Panel password_change rejected reason=failure_record');
             setFlash('error', __('auth.login_unavailable'));
             panelLoginThrottleEnd($user, $ip);
             redirectTo('password_change');
@@ -214,7 +214,7 @@ function handlePasswordChangeSubmit(): void
 
     if (password_verify($new, (string) $row['password_hash'])) {
         $new = '';
-        writeLog("Panel password_change rejected for user='{$user}' ip={$ip} reason=same_as_current");
+        writeLog('Panel password_change rejected reason=same_as_current');
         setFlash('error', __('password.same_as_current'));
         redirectTo('password_change');
     }
@@ -228,7 +228,7 @@ function handlePasswordChangeSubmit(): void
     $stmt->execute([$hash, $adminId]);
 
     session_regenerate_id(true);
-    writeLog("Panel password_change success for user='{$user}' ip={$ip}");
+    writeLog('Panel password_change success');
     setFlash('success', __('password.changed'));
     redirectTo('dashboard');
 }
@@ -268,14 +268,14 @@ function handleOperatorResetPassword(): void
 
     if ($stmt->rowCount() < 1) {
         writeLog(
-            "Panel operator_reset_password failed by master='{$masterUser}' target='{$targetUser}' id={$id} ip={$ip}"
+            "Panel operator_reset_password failed by master='{$masterUser}' target='{$targetUser}' id={$id}"
         );
         setFlash('error', __('operator.reset_failed'));
         redirectTo('operator_list');
     }
 
     writeLog(
-        "Panel operator_reset_password by master='{$masterUser}' target='{$targetUser}' id={$id} ip={$ip}"
+        "Panel operator_reset_password by master='{$masterUser}' target='{$targetUser}' id={$id}"
     );
     setFlash('success', __('operator.reset_success'));
     redirectTo('operator_list');
