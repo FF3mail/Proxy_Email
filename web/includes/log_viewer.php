@@ -123,6 +123,33 @@ function parseLogLine(string $line): ?array
     return null;
 }
 
+/**
+ * Normalized UTC instant for sorting mixed legacy and ISO log timestamps.
+ * Legacy "YYYY-MM-DD HH:MM:SS" without offset is treated as UTC (NFR-12 / DEV-58).
+ */
+function logTimestampSortKey(string $ts): int
+{
+    if (preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$/', $ts)) {
+        $dt = DateTimeImmutable::createFromFormat('Y-m-d\TH:i:sP', $ts);
+        if ($dt !== false) {
+            return $dt->getTimestamp();
+        }
+    }
+
+    if (preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $ts)) {
+        $dt = DateTimeImmutable::createFromFormat(
+            'Y-m-d H:i:s',
+            $ts,
+            new DateTimeZone('UTC')
+        );
+        if ($dt !== false) {
+            return $dt->getTimestamp();
+        }
+    }
+
+    return 0;
+}
+
 function normalizePanelLogLines(int $lines): int
 {
     if ($lines < PANEL_LOG_LINES_MIN) {

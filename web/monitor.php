@@ -144,7 +144,10 @@ $criticalEvents = array_merge(
 );
 
 // Сортируем критические события по времени — новые первыми
-usort($criticalEvents, fn($a, $b) => strcmp($b['ts'], $a['ts']));
+usort(
+    $criticalEvents,
+    static fn(array $a, array $b): int => logTimestampSortKey($b['ts']) <=> logTimestampSortKey($a['ts'])
+);
 $criticalEvents = array_slice($criticalEvents, 0, MONITOR_EVENTS_PER_SECTION);
 
 // Журнал действий веб-панели (все уровни)
