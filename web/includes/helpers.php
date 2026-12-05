@@ -185,16 +185,45 @@ function startPanelSession(): void
 }
 
 /**
+ * Strip C0/DEL controls byte-wise (no /u) so invalid UTF-8 is not rejected.
+ */
+function stripAsciiControlsForWebAdminLog(string $value): string
+{
+    $stripped = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $value);
+    if ($stripped === null) {
+        return $value;
+    }
+
+    return str_replace(["\t", "\n", "\r"], '', $stripped);
+}
+
+function truncateWebAdminLogField(string $value, int $maxLen): string
+{
+    if (function_exists('mb_strcut')) {
+        return mb_strcut($value, 0, $maxLen, 'UTF-8');
+    }
+
+    return substr($value, 0, $maxLen);
+}
+
+/**
+ * Escape login for user='…' (backslashes first, then single quotes).
+ */
+function escapeWebAdminLogLogin(string $login): string
+{
+    $login = str_replace('\\', '\\\\', $login);
+
+    return str_replace("'", "\\'", $login);
+}
+
+/**
  * Sanitize one web_admin.log field (login or IP): strip controls, cap length.
  */
 function sanitizeWebAdminLogField(string $value, int $maxLen): string
 {
-    $value = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u', '', $value) ?? '';
-    if (strlen($value) > $maxLen) {
-        $value = substr($value, 0, $maxLen);
-    }
+    $value = stripAsciiControlsForWebAdminLog($value);
 
-    return $value;
+    return truncateWebAdminLogField($value, $maxLen);
 }
 
 /**
@@ -203,7 +232,10 @@ function sanitizeWebAdminLogField(string $value, int $maxLen): string
 function sanitizeWebAdminLogMessage(string $message): string
 {
     $message = str_replace(["\r\n", "\r", "\n", "\t"], ' ', $message);
-    $message = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u', '', $message) ?? '';
+    $stripped = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $message);
+    if ($stripped !== null) {
+        $message = $stripped;
+    }
 
     return trim($message);
 }
@@ -224,7 +256,7 @@ function buildWebAdminLogLine(string $message, ?string $actorLogin = null): stri
             $login = sanitizeWebAdminLogField($fromSession, 64);
         }
     }
-    $loginEscaped = str_replace("'", "\\'", $login);
+    $loginEscaped = escapeWebAdminLogLogin($login);
 
     $ip = '-';
     $rawIp = getClientIp();

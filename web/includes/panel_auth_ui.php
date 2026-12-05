@@ -133,7 +133,7 @@ function handleLoginSubmit(): void
         }
         panelLoginThrottleEnd($username, $ip);
         establishPanelSession($row);
-        writeLog('Panel login success role=' . (string) $row['role']);
+        writeLog('Panel login success role=' . (string) $row['role'], (string) $row['username']);
         if (panelAdminMustChangePassword($row)) {
             setFlash('success', __('auth.login_success'));
             redirectTo('password_change');

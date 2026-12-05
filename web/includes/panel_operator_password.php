@@ -228,7 +228,7 @@ function handlePasswordChangeSubmit(): void
     $stmt->execute([$hash, $adminId]);
 
     session_regenerate_id(true);
-    writeLog('Panel password_change success');
+    writeLog('Panel password_change success', (string) $row['username']);
     setFlash('success', __('password.changed'));
     redirectTo('dashboard');
 }

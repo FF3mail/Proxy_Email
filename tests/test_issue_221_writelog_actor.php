@@ -78,6 +78,31 @@ $evil = "bob';DROP--";
 $escaped = buildWebAdminLogLine('y', $evil);
 assert_true(str_contains($escaped, "user='bob\\';DROP--'"), 'single quotes escaped in login');
 
+$backslashLogin = "a\\b'c";
+$escapedBs = buildWebAdminLogLine('z', $backslashLogin);
+assert_true(str_contains($escapedBs, "user='a\\\\b\\'c'"), 'backslashes escaped before quotes in login');
+
+$loginWithBreaks = "admin\r\ninjected\ttab";
+$noBreakLine = buildWebAdminLogLine('evt', $loginWithBreaks);
+assert_true(!preg_match('/[\r\n\t]/', $noBreakLine), 'login field strips TAB LF CR (no line breaks in line)');
+assert_true(str_contains($noBreakLine, "user='admininjectedtab'"), 'login field merges after stripping breaks');
+
+$invalidUtf8 = "ok_\xFF\xFE_tail";
+$utf8Line = buildWebAdminLogLine($invalidUtf8, "usr_\x80\x81");
+assert_true(str_contains($utf8Line, 'ok_') && str_contains($utf8Line, '_tail'), 'invalid UTF-8 in message not blanked');
+assert_true(!str_ends_with(trim($utf8Line), "user=''"), 'invalid UTF-8 login not blanked to empty');
+
+if (function_exists('mb_strcut')) {
+    $wide = str_repeat("\xE4\xb8\xAD", 40);
+    $wideLine = buildWebAdminLogLine('wide', $wide);
+    assert_true(
+        (bool) preg_match("/ user='(?:\xE4\xb8\xAD){21}' ip=/", $wideLine),
+        'mb_strcut limits login to 64 bytes (21 CJK chars)'
+    );
+} else {
+    echo "SKIP: mb_strcut unavailable\n";
+}
+
 // --- no duplicate embedded user=/ip= in typical caller message ---
 $crud = buildWebAdminLogLine('Referent updated: ID 12');
 assert_no_duplicate_actor_suffix($crud);
