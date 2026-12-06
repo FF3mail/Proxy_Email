@@ -508,6 +508,10 @@ function handleReferentSave(): void
         try {
             $normalizedInbox = normalizeReferentEmail($localInboxRaw);
         } catch (ReferentMaildirException $e) {
+            writeLog(
+                'Referent save rejected: local inbox normalization failed'
+                . ($id > 0 ? ' ID ' . $id : '')
+            );
             setFlash('error', $e->getUserMessage());
             if ((string) ($_POST['return_to'] ?? '') === 'referent_view') {
                 redirectUsingReturnTo('referent_view', [], (int) ($_POST['id'] ?? 0));
@@ -523,6 +527,10 @@ function handleReferentSave(): void
                 $msg = ($localInboxCheck['code'] ?? '') === 'mailbox_verify.local_missing'
                     ? __('referent.mailbox_not_found', ['email' => $normalizedInbox])
                     : mailboxVerifyMessage($localInboxCheck);
+                writeLog(
+                    'Referent save rejected: local mailbox verification failed'
+                    . ($id > 0 ? ' ID ' . $id : '')
+                );
                 setFlash('error', $msg);
                 if ((string) ($_POST['return_to'] ?? '') === 'referent_view') {
                     redirectUsingReturnTo('referent_view', [], (int) ($_POST['id'] ?? 0));
@@ -538,6 +546,10 @@ function handleReferentSave(): void
             try {
                 $localOutboxDb = resolveReferentMaildir($normalizedInbox);
             } catch (ReferentMaildirException $e) {
+                writeLog(
+                    'Referent save rejected: outbox maildir resolution failed'
+                    . ($id > 0 ? ' ID ' . $id : '')
+                );
                 setFlash('error', $e->getUserMessage());
                 if ((string) ($_POST['return_to'] ?? '') === 'referent_view') {
                     redirectUsingReturnTo('referent_view', [], (int) ($_POST['id'] ?? 0));
