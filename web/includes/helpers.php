@@ -189,12 +189,16 @@ function startPanelSession(): void
  */
 function stripAsciiControlsForWebAdminLog(string $value): string
 {
-    $stripped = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $value);
-    if ($stripped === null) {
-        return $value;
+    static $controlMap = null;
+    if ($controlMap === null) {
+        $controlMap = [];
+        for ($byte = 0; $byte <= 0x1F; $byte++) {
+            $controlMap[chr($byte)] = '';
+        }
+        $controlMap["\x7F"] = '';
     }
 
-    return str_replace(["\t", "\n", "\r"], '', $stripped);
+    return strtr($value, $controlMap);
 }
 
 function truncateWebAdminLogField(string $value, int $maxLen): string
@@ -269,8 +273,13 @@ function buildWebAdminLogLine(string $message, ?string $actorLogin = null): stri
 
 function writeLog(string $message, ?string $actorLogin = null): void
 {
-    $directory = '/var/log/mail-proxy';
-    $file = $directory . '/web_admin.log';
+    if (defined('MAIL_PROXY_TEST_WEB_ADMIN_LOG')) {
+        $file = (string) constant('MAIL_PROXY_TEST_WEB_ADMIN_LOG');
+        $directory = dirname($file);
+    } else {
+        $directory = '/var/log/mail-proxy';
+        $file = $directory . '/web_admin.log';
+    }
 
     try {
         if (!is_dir($directory)) {

@@ -100,7 +100,8 @@ jobs:
                    tests/panel_web_fpm_static_test.php \
                    tests/panel_whitelist_runner_test.php \
                    tests/panel_mail_passage_journal_test.php \
-                   tests/panel_client_display_fixup_test.php; do
+                   tests/panel_client_display_fixup_test.php \
+                   tests/test_issue_240_web_admin_log_hardening.php; do
             echo "=== $t ==="
             php "$t" || fail=1
           done
