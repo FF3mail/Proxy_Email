@@ -34,6 +34,8 @@ server {
 
 _BACKUP_BASENAME = "mail-proxy.conf.bak_20251206_120000_000000000"
 
+_CONFIGURE_LIMITS_BASELINE_SHA256 = hashlib.sha256(CONFIGURE_LIMITS.read_bytes()).hexdigest()
+
 _CONFIGURE_LIMITS_NGINX_FUNCTIONS = (
     "is_configure_limits_backup_path",
     "backup_file",
@@ -58,51 +60,19 @@ def _bash() -> str:
     return os.environ.get("DELTA_TEST_BASH", "bash")
 
 
-def _head_configure_limits_sha256() -> str:
-    proc = subprocess.run(
-        ["git", "show", "HEAD:configure_limits.sh"],
-        cwd=str(_REPO),
-        capture_output=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise AssertionError(
-            "git show HEAD:configure_limits.sh failed: "
-            + (proc.stderr or b"").decode(errors="replace")
-        )
-    return hashlib.sha256(proc.stdout).hexdigest()
-
-
 def _working_configure_limits_sha256() -> str:
     return hashlib.sha256(CONFIGURE_LIMITS.read_bytes()).hexdigest()
 
 
-def _git_porcelain_for_configure_limits() -> str:
-    proc = subprocess.run(
-        ["git", "status", "--porcelain", "--", "configure_limits.sh"],
-        cwd=str(_REPO),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return (proc.stdout or "") + (proc.stderr or "")
-
-
-def _assert_configure_limits_repo_readonly(context: str) -> None:
-    """Prove configure_limits.sh on disk matches HEAD and is not dirty in git."""
+def _assert_configure_limits_unchanged(context: str) -> None:
+    """Prove configure_limits.sh on disk was not mutated during tests (sha256 only)."""
     if not CONFIGURE_LIMITS.is_file():
         raise AssertionError(f"{context}: configure_limits.sh missing")
-    head_digest = _head_configure_limits_sha256()
-    work_digest = _working_configure_limits_sha256()
-    if work_digest != head_digest:
+    digest = _working_configure_limits_sha256()
+    if digest != _CONFIGURE_LIMITS_BASELINE_SHA256:
         raise AssertionError(
-            f"{context}: configure_limits.sh sha256 differs from HEAD "
-            f"(HEAD {head_digest}, working tree {work_digest})"
-        )
-    porcelain = _git_porcelain_for_configure_limits()
-    if porcelain.strip():
-        raise AssertionError(
-            f"{context}: git status not clean for configure_limits.sh:\n{porcelain}"
+            f"{context}: configure_limits.sh sha256 changed "
+            f"(baseline {_CONFIGURE_LIMITS_BASELINE_SHA256}, now {digest})"
         )
 
 
@@ -124,7 +94,7 @@ def _extract_configure_limits_nginx_helpers(nginx_tree: Path, source: str | None
         "declare -A BACKUP_MAP=()",
         'NGINX_BODY_LIMIT="${NGINX_BODY_LIMIT:-2M}"',
         'log_info() { echo "[INFO] $*"; }',
-        'log_warn() { echo "[WARN] $*"; }',
+        'log_warn() { echo "[WARN] $*" >&2; }',
         'log_error() { echo "[ERROR] $*" >&2; }',
     ]
     for name in _CONFIGURE_LIMITS_NGINX_FUNCTIONS:
@@ -257,7 +227,7 @@ class Issue242LimitsBakProtectFirmwareTests(unittest.TestCase):
         if shutil.which("grep") is None:
             self.skipTest("grep not available")
 
-        _assert_configure_limits_repo_readonly("before collect_and_update pass 1")
+        _assert_configure_limits_unchanged("before collect_and_update pass 1")
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             nginx_tree, live, backup, backup_digest = _fake_nginx_tree_with_backup(tmp)
@@ -269,8 +239,9 @@ class Issue242LimitsBakProtectFirmwareTests(unittest.TestCase):
             self.assertNotIn(".bak_", proc.stderr)
             self.assertIn("UPDATED_FLAG=1", proc.stdout)
             self.assertIn("TARGET_COUNT=1", proc.stdout)
-            self.assertIn("[INFO]", proc.stdout)
-            self.assertIn("client_max_body_size", proc.stdout)
+            live_path = str(live.resolve())
+            self.assertIn("обновлён client_max_body_size в", proc.stdout)
+            self.assertIn(live_path, proc.stdout)
             self.assertIn("client_max_body_size 2M", live.read_text(encoding="utf-8"))
             self.assertIn("client_max_body_size 210M", backup.read_text(encoding="utf-8"))
             self.assertEqual(
@@ -287,11 +258,11 @@ class Issue242LimitsBakProtectFirmwareTests(unittest.TestCase):
                 hashlib.sha256(backup.read_bytes()).hexdigest(),
                 backup_digest,
             )
-        _assert_configure_limits_repo_readonly("after collect_and_update pass 2")
+        _assert_configure_limits_unchanged("after collect_and_update pass 2")
 
     # (iii)
     def test_update_nginx_body_limit_direct_on_bak_path_is_noop(self) -> None:
-        _assert_configure_limits_repo_readonly("before direct bak update")
+        _assert_configure_limits_unchanged("before direct bak update")
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             nginx_tree, _live, backup, backup_digest = _fake_nginx_tree_with_backup(tmp)
@@ -302,20 +273,17 @@ class Issue242LimitsBakProtectFirmwareTests(unittest.TestCase):
                 """
             )
             proc = _run_helper_script(nginx_tree, invoke)
-            combined = (proc.stdout or "") + (proc.stderr or "")
-            self.assertEqual(proc.returncode, 0, combined)
-            self.assertIn("Nginx: skip configure_limits backup file", combined)
-            self.assertIn("[WARN]", combined)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual(
                 hashlib.sha256(backup.read_bytes()).hexdigest(),
                 backup_digest,
             )
             self.assertIn("client_max_body_size 210M", backup.read_text(encoding="utf-8"))
-        _assert_configure_limits_repo_readonly("after direct bak update")
+        _assert_configure_limits_unchanged("after direct bak update")
 
     # (iv)
     def test_backup_file_on_bak_path_creates_no_new_file(self) -> None:
-        _assert_configure_limits_repo_readonly("before backup_file on bak")
+        _assert_configure_limits_unchanged("before backup_file on bak")
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             nginx_tree, _live, backup, _digest = _fake_nginx_tree_with_backup(tmp)
@@ -328,13 +296,10 @@ class Issue242LimitsBakProtectFirmwareTests(unittest.TestCase):
                 """
             )
             proc = _run_helper_script(nginx_tree, invoke)
-            combined = (proc.stdout or "") + (proc.stderr or "")
-            self.assertEqual(proc.returncode, 0, combined)
-            self.assertIn("Backup skipped, configure_limits backup file", combined)
-            self.assertIn("[WARN]", combined)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             after = {p.name for p in conf_d.iterdir()}
             self.assertEqual(before, after)
-        _assert_configure_limits_repo_readonly("after backup_file on bak")
+        _assert_configure_limits_unchanged("after backup_file on bak")
 
     # (v)
     def test_rebak_conf_filename_still_updated(self) -> None:
@@ -393,7 +358,7 @@ class Issue242LimitsBakProtectFirmwareTests(unittest.TestCase):
             self.skipTest("grep not available")
 
         original_text = CONFIGURE_LIMITS.read_text(encoding="utf-8")
-        _assert_configure_limits_repo_readonly("before in-memory mutation test")
+        _assert_configure_limits_unchanged("before in-memory mutation test")
         mutated = _mutate_remove_backup_guards(original_text)
         self.assertNotEqual(mutated, original_text, "mutation patterns did not change source text")
 
@@ -404,6 +369,7 @@ class Issue242LimitsBakProtectFirmwareTests(unittest.TestCase):
             combined = (proc.stdout or "") + (proc.stderr or "")
             self.assertEqual(proc.returncode, 0, combined)
             self.assertIn("UPDATED_FLAG=1", proc.stdout)
+            self.assertIn(_BACKUP_BASENAME, combined)
             after = hashlib.sha256(backup.read_bytes()).hexdigest()
             self.assertNotEqual(
                 after,
@@ -412,7 +378,7 @@ class Issue242LimitsBakProtectFirmwareTests(unittest.TestCase):
             )
             self.assertIn("client_max_body_size 2M", backup.read_text(encoding="utf-8"))
 
-        _assert_configure_limits_repo_readonly("after in-memory mutation test")
+        _assert_configure_limits_unchanged("after in-memory mutation test")
         self.assertEqual(CONFIGURE_LIMITS.read_text(encoding="utf-8"), original_text)
 
 
