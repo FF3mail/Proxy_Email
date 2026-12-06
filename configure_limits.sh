@@ -9,8 +9,11 @@ set -euo pipefail
 #   Целевое вложение 150 МБ. С Base64-overhead ~33% → SMTP-размер ≈200 МБ.
 #   message_size_limit = 209715200  (200 МБ)
 #   mailbox_size_limit = 314572800  (300 МБ)
-#   Nginx client_max_body_size = 210M
-#   PHP upload_max_filesize = 200M / post_max_size = 210M
+#   Nginx client_max_body_size = 2M   (NGINX_BODY_LIMIT)
+#   PHP upload_max_filesize = 2M / post_max_size = 2M / memory_limit = 256M
+#   (PHP_UPLOAD, PHP_POST, PHP_MEMORY; max_execution_time / max_input_time = 60 с)
+#   MariaDB max_allowed_packet = 256M (MYSQL_MAX_PACKET)
+#   Dovecot imap_max_line_length = 262144 (DOVECOT_IMAP_MAX_LINE)
 #
 # Исправления относительно предыдущей версии:
 #   FIX-CL-1  Dovecot: set_or_add_param заменена на dovecot_set_param().
@@ -18,8 +21,8 @@ set -euo pipefail
 #             (# key = ...) и перезаписывал их как активные параметры.
 #             Новая функция явно пропускает строки, начинающиеся с '#'.
 #   FIX-CL-2  Postfix message_size_limit: 157286400 → 209715200 (200 МБ).
-#   FIX-CL-3  Nginx client_max_body_size: 150M → 210M.
-#   FIX-CL-4  PHP upload_max_filesize: 150M → 200M; post_max_size: 160M → 210M.
+#   FIX-CL-3  Nginx client_max_body_size: 150M → 210M. (later replaced by the current values, see constants below)
+#   FIX-CL-4  PHP upload_max_filesize: 150M → 200M; post_max_size: 160M → 210M. (later replaced by the current values, see constants below)
 #   FIX-CL-5  Nginx: двойной цикл по sites-enabled исключён.
 #   FIX-CL-6  Postfix и Dovecot перезапускаются только если оба прошли проверку.
 # =============================================================================
@@ -546,7 +549,7 @@ log_info "Updated mailbox rows: ${AFFECTED_ROWS:-0}"
 
 # =============================================================================
 # BLOCK 4: NGINX
-# FIX-CL-3: лимит 210M
+# FIX-CL-3: client_max_body_size (NGINX_BODY_LIMIT, currently 2M per LIM-5)
 # FIX-CL-5: собираем уникальный список файлов без дублей.
 # FIX-CL-7: не добавляем client_max_body_size в nginx.conf, если директива
 #           уже задана в conf-enabled/conf.d (типичный iRedMail layout).
@@ -670,7 +673,7 @@ fi
 
 # =============================================================================
 # BLOCK 5: PHP-FPM
-# FIX-CL-4: лимиты 200M/210M
+# FIX-CL-4: PHP upload/post/memory (PHP_UPLOAD/PHP_POST/PHP_MEMORY, currently 2M/2M/256M per LIM-5)
 # =============================================================================
 
 echo
