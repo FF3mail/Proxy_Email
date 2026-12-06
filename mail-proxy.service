@@ -78,9 +78,6 @@ ProtectKernelTunables=true
 # Запрещает запись в журналы ядра (/dev/kmsg, /proc/kmsg).
 ProtectKernelLogs=true
 
-# Запрещает доступ к /sys/firmware и /sys/kernel/security.
-ProtectFirmware=true
-
 # --- Изоляция процесса ---
 # Фиксирует personality (ABI) процесса — запрещает переключение в 32-битный режим.
 # Снижает поверхность атаки через syscall ABI.

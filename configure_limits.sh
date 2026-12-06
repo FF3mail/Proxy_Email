@@ -161,9 +161,17 @@ declare -A BACKUP_MAP
 # Резервные копии
 # -----------------------------------------------------------------------------
 
+is_configure_limits_backup_path() {
+    [[ "$1" == *.bak_* ]]
+}
+
 backup_file() {
     local file="$1"
     [[ -f "$file" ]] || { log_warn "Backup skipped, not found: $file"; return 0; }
+    if is_configure_limits_backup_path "$file"; then
+        log_warn "Backup skipped, configure_limits backup file: $file"
+        return 0
+    fi
 
     local backup="${file}.bak_$(date +%Y%m%d_%H%M%S_%N)"
     cp -a "$file" "$backup" || { log_error "Backup failed: $backup"; return 1; }
@@ -553,7 +561,9 @@ collect_nginx_body_limit_targets() {
         [[ -d "$path" ]] || continue
         while IFS= read -r file
         do
-            [[ -n "$file" ]] && _targets["$file"]=1
+            [[ -n "$file" ]] || continue
+            is_configure_limits_backup_path "$file" && continue
+            _targets["$file"]=1
         done < <(grep -rl '^[[:space:]]*client_max_body_size[[:space:]]' "$path" 2>/dev/null || true)
     done
 
@@ -579,6 +589,11 @@ nginx_file_has_server_block() {
 
 update_nginx_body_limit_in_file() {
     local file="$1"
+
+    if is_configure_limits_backup_path "$file"; then
+        log_warn "Nginx: skip configure_limits backup file: $file"
+        return 0
+    fi
 
     backup_file "$file"
 
