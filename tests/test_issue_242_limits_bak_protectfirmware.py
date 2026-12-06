@@ -50,7 +50,7 @@ _ETC_PATH_RE = re.compile(r"/etc/[^\s\"'`$;]+")
 # systemd-analyze on a unit file copy may warn about missing on-disk paths; not unknown keys.
 _SYSTEMD_PATH_NOISE_RE = re.compile(
     r"(?i)(failed to prepare filename|specifier .* not found|can't open .* for reading|"
-    r"unit .* has a bad unit file setting.*does not exist|no such file|chroot|executable)",
+    r"unit .* has a bad unit file setting.*does not exist|no such file|executable)",
 )
 
 
