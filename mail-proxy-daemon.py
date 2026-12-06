@@ -91,7 +91,10 @@ from mail_disposal import (
     maybe_notify_outbound_disposal,
     unlink_maildir_file,
 )
-from large_message_gate import build_large_message_gate
+from large_message_gate import (
+    build_large_message_gate,
+    emit_pending_configuration_warnings,
+)
 
 # Константы конфигурации
 CRYPTO_KEY_FILE = '/etc/mail-proxy/crypto.key'
@@ -4093,6 +4096,7 @@ def remove_pid_file(path: str = PID_FILE) -> None:
 # Главная точка входа в приложение
 def main():
     setup_logging()
+    emit_pending_configuration_warnings(logger)
     logger.info("=" * 60)
     logger.info("DELTA-transit mail-proxy-daemon service starting")
     logger.info(

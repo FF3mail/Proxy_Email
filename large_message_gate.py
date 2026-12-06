@@ -4,13 +4,51 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
-from typing import Optional
+from typing import List, Optional
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_THRESHOLD_BYTES = 20 * 1024 * 1024
 _DEFAULT_MAX_CONCURRENT = 2
+MIN_LARGE_MESSAGE_THRESHOLD_BYTES = 1048576
+
+_PENDING_CONFIGURATION_WARNINGS: List[str] = []
+_CONTROL_CHARS_RE = re.compile(r'[\x00-\x1f\x7f]')
+
+
+def _sanitize_env_value_display(raw: object) -> str:
+    text = '' if raw is None else str(raw)
+    text = _CONTROL_CHARS_RE.sub('', text)
+    if len(text) > 64:
+        text = text[:64] + '…'
+    return text
+
+
+def pending_configuration_warnings() -> list[str]:
+    """Return a copy of warnings not yet emitted via emit_pending_configuration_warnings."""
+    return list(_PENDING_CONFIGURATION_WARNINGS)
+
+
+def clear_pending_configuration_warnings() -> None:
+    _PENDING_CONFIGURATION_WARNINGS.clear()
+
+
+def emit_pending_configuration_warnings(
+    target_logger: Optional[logging.Logger] = None,
+) -> None:
+    """Replay configuration warnings after daemon file logging is configured."""
+    if not _PENDING_CONFIGURATION_WARNINGS:
+        return
+    log = target_logger if target_logger is not None else logger
+    while _PENDING_CONFIGURATION_WARNINGS:
+        log.warning(_PENDING_CONFIGURATION_WARNINGS.pop(0))
+
+
+def _record_configuration_warning(message: str) -> None:
+    _PENDING_CONFIGURATION_WARNINGS.append(message)
+    logger.warning(message)
 
 
 def _parse_int_setting(
@@ -26,17 +64,15 @@ def _parse_int_setting(
     try:
         value = int(str(raw).strip(), 10)
     except (TypeError, ValueError):
-        logger.warning(
-            'Invalid %s=%r — using default %s', key, raw, default
+        display = _sanitize_env_value_display(raw)
+        _record_configuration_warning(
+            f'Invalid {key}={display!r} — using default {default}'
         )
         return default
     if min_value is not None and value < min_value:
-        logger.warning(
-            'Invalid %s=%r (must be >= %s) — using default %s',
-            key,
-            raw,
-            min_value,
-            default,
+        display = _sanitize_env_value_display(raw)
+        _record_configuration_warning(
+            f'Invalid {key}={display!r} (must be >= {min_value}) — using default {default}'
         )
         return default
     return value
@@ -47,7 +83,10 @@ def parse_large_message_threshold_bytes(
 ) -> int:
     env = environ if environ is not None else os.environ
     return _parse_int_setting(
-        env, 'LARGE_MESSAGE_THRESHOLD_BYTES', _DEFAULT_THRESHOLD_BYTES
+        env,
+        'LARGE_MESSAGE_THRESHOLD_BYTES',
+        _DEFAULT_THRESHOLD_BYTES,
+        min_value=MIN_LARGE_MESSAGE_THRESHOLD_BYTES,
     )
 
 
