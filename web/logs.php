@@ -65,7 +65,7 @@ $linesLabel = __('logs.lines_range', [
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title><?= h(__('logs.title')) ?> — <?= h(__('app.title_suffix')) ?></title>
 <?php require_once __DIR__ . '/includes/panel_brand.php'; renderPanelFaviconLinks(); ?>
-<script src="https://cdn.tailwindcss.com"></script>
+<link rel="stylesheet" href="/assets/panel-tailwind.css">
 <link rel="stylesheet" href="/assets/panel-modal.css">
 </head>
 <body class="bg-gray-100 min-h-screen">
