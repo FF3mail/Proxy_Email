@@ -1783,10 +1783,17 @@ phase_users_groups() {
 DAEMON_TARGET="/usr/local/bin/mail-proxy-daemon.py"
 PURGE_SCRIPT_SOURCE="./scripts/purge_mail_passage_journal.py"
 PURGE_SCRIPT_TARGET="/usr/local/bin/purge_mail_passage_journal.py"
-VERIFY_REGRESSION_SOURCE="./scripts/verify-install-regression.sh"
-MAIL_STORE_DETECT_SOURCE="./scripts/mail-store-detect.sh"
-VERIFY_REGRESSION_TARGET="/usr/local/bin/verify-install-regression.sh"
-MAIL_STORE_DETECT_TARGET="/usr/local/bin/mail-store-detect.sh"
+# Issue #249: verify-install-regression.sh sibling helpers (one list for check + install).
+VERIFY_INSTALL_BIN_SOURCES=(
+    "./scripts/verify-install-regression.sh"
+    "./scripts/mail-store-detect.sh"
+    "./scripts/php_fpm_intl_verify.sh"
+)
+VERIFY_INSTALL_BIN_TARGETS=(
+    "/usr/local/bin/verify-install-regression.sh"
+    "/usr/local/bin/mail-store-detect.sh"
+    "/usr/local/bin/php_fpm_intl_verify.sh"
+)
 
 ensure_python_modules() {
     python3 - <<'PY'
@@ -1917,21 +1924,18 @@ install_journal_purge_script() {
 }
 
 install_verify_regression_scripts() {
-    local src dest
-    for src in "$VERIFY_REGRESSION_SOURCE" "$MAIL_STORE_DETECT_SOURCE"
+    local i src dest
+    if [[ "${#VERIFY_INSTALL_BIN_SOURCES[@]}" -ne "${#VERIFY_INSTALL_BIN_TARGETS[@]}" ]]; then
+        fatal "internal: VERIFY_INSTALL_BIN_SOURCES/TARGETS length mismatch"
+    fi
+    for i in "${!VERIFY_INSTALL_BIN_SOURCES[@]}"
     do
+        src="${VERIFY_INSTALL_BIN_SOURCES[$i]}"
+        dest="${VERIFY_INSTALL_BIN_TARGETS[$i]}"
         [[ -f "$src" ]] || fatal "Missing regression helper: ${src}"
-    done
-    for src in "$VERIFY_REGRESSION_SOURCE" "$MAIL_STORE_DETECT_SOURCE"
-    do
-        case "$src" in
-            "$VERIFY_REGRESSION_SOURCE") dest="$VERIFY_REGRESSION_TARGET" ;;
-            "$MAIL_STORE_DETECT_SOURCE") dest="$MAIL_STORE_DETECT_TARGET" ;;
-            *) fatal "internal: unmapped regression script source" ;;
-        esac
         install -m 0755 -T "$src" "$dest"
     done
-    log_ok "Installed ${VERIFY_REGRESSION_TARGET} and ${MAIL_STORE_DETECT_TARGET}"
+    log_ok "Installed verify regression helpers: ${VERIFY_INSTALL_BIN_TARGETS[*]}"
 }
 
 verify_daemon_syntax() {

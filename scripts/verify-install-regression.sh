@@ -13,8 +13,13 @@ FAILURES=0
 pass() { echo "[PASS] $*"; }
 fail() { echo "[FAIL] $*"; FAILURES=$((FAILURES + 1)); }
 
-# shellcheck source=php_fpm_intl_verify.sh disable=SC1091
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/php_fpm_intl_verify.sh"
+_verify_script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_php_fpm_intl_lib=""
+if [[ -f "${_verify_script_dir}/php_fpm_intl_verify.sh" ]]; then
+    _php_fpm_intl_lib="${_verify_script_dir}/php_fpm_intl_verify.sh"
+elif [[ -f "${_verify_script_dir}/../scripts/php_fpm_intl_verify.sh" ]]; then
+    _php_fpm_intl_lib="${_verify_script_dir}/../scripts/php_fpm_intl_verify.sh"
+fi
 
 _resolve_mail_proxy_daemon_py() {
     local candidates=(
@@ -40,18 +45,25 @@ else
     fail "PHP CLI intl extension missing (install php-intl)"
 fi
 
-if php_fpm_intl_detect_panel_environment; then
-    if php_fpm_intl_wait_fpm_binary_ready; then
-        if php_fpm_intl_fpm_sapi_has_intl; then
-            pass "PHP FPM SAPI intl extension loaded (php-fpm${PHP_FPM_VERSION} -m)"
+if [[ -z "$_php_fpm_intl_lib" ]]; then
+    fail "php_fpm_intl_verify.sh not found (expected beside verify script or repo scripts/)"
+else
+    # shellcheck source=php_fpm_intl_verify.sh disable=SC1091
+    # shellcheck disable=SC1090
+    source "$_php_fpm_intl_lib"
+    if php_fpm_intl_detect_panel_environment; then
+        if php_fpm_intl_wait_fpm_binary_ready; then
+            if php_fpm_intl_fpm_sapi_has_intl; then
+                pass "PHP FPM SAPI intl extension loaded (php-fpm${PHP_FPM_VERSION} -m)"
+            else
+                fail "PHP FPM SAPI intl extension missing — install php-intl for PHP-FPM ${PHP_FPM_VERSION} (php-fpm binary -m, not CLI php -m)"
+            fi
         else
-            fail "PHP FPM SAPI intl extension missing — install php-intl for PHP-FPM ${PHP_FPM_VERSION} (php-fpm binary -m, not CLI php -m)"
+            fail "PHP-FPM binary php-fpm${PHP_FPM_VERSION} not detectable within ${PHP_FPM_INTL_READY_MAX_WAIT}s (upgrade/restart in progress — not an intl check failure)"
         fi
     else
-        fail "PHP-FPM binary php-fpm${PHP_FPM_VERSION} not detectable within ${PHP_FPM_INTL_READY_MAX_WAIT}s (upgrade/restart in progress — not an intl check failure)"
+        fail "PHP-FPM panel pool not detected — cannot verify FPM SAPI intl (expected /etc/php/*/fpm/php.ini and pool.d/www.conf)"
     fi
-else
-    fail "PHP-FPM panel pool not detected — cannot verify FPM SAPI intl (expected /etc/php/*/fpm/php.ini and pool.d/www.conf)"
 fi
 
 if systemctl is-active --quiet mail-proxy.service; then
@@ -225,7 +237,6 @@ if [[ -f "$PANEL_VHOST" ]]; then
 fi
 
 # Issue #249: detected Dovecot/iRedMail mail store nodes (not top-level /var/vmail).
-_verify_script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _mail_store_lib=""
 if [[ -f "${_verify_script_dir}/mail-store-detect.sh" ]]; then
     _mail_store_lib="${_verify_script_dir}/mail-store-detect.sh"
