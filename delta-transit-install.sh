@@ -1634,101 +1634,94 @@ ensure_log_file() {
     apply_log_permissions
 }
 
-# Dovecot mail delivery user:group (numeric or name from doveconf; fallback vmail:vmail).
-detect_dovecot_mail_store_owner() {
-    local uid="" gid="" user="" group=""
+# Issue #249: mail store detection (see scripts/mail-store-detect.sh).
+# shellcheck source=scripts/mail-store-detect.sh disable=SC1091
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/mail-store-detect.sh"
 
-    if command -v doveconf >/dev/null 2>&1
-    then
-        uid="$(doveconf -h mail_uid 2>/dev/null || true)"
-        gid="$(doveconf -h mail_gid 2>/dev/null || true)"
-    fi
-
-    if [[ -n "$uid" ]]
-    then
-        if [[ "$uid" =~ ^[0-9]+$ ]]
-        then
-            user="$(id -nu "$uid" 2>/dev/null || echo "$uid")"
-        else
-            user="$uid"
-        fi
-    else
-        user="vmail"
-    fi
-
-    if [[ -n "$gid" ]]
-    then
-        if [[ "$gid" =~ ^[0-9]+$ ]]
-        then
-            group="$(id -ng "$gid" 2>/dev/null || echo "$gid")"
-        else
-            group="$gid"
-        fi
-    else
-        group="vmail"
-    fi
-
-    printf '%s:%s' "$user" "$group"
-}
-
-# PROMPT-34 (D1): refuse chmod on /var/vmail unless owned by Dovecot mail user.
-verify_vmail_ownership_before_harden() {
-    local path="/var/vmail"
-    [[ -d "$path" ]] || return 0
-
-    local expected actual
+# Refuse chmod on detected store dir(s) unless owned by Dovecot mail user (#249).
+verify_mail_store_ownership_before_harden() {
+    local path expected actual mode
     expected="$(detect_dovecot_mail_store_owner)"
-    actual="$(stat -c '%U:%G' "$path")"
 
-    if [[ "$actual" == "$expected" ]]
-    then
-        log_info "Mail store ${path} ownership ${actual} matches Dovecot mail user"
-        return 0
-    fi
+    for path in "${DETECTED_MAIL_STORE_DIRS[@]}"
+    do
+        actual="$(stat -c '%U:%G' "$path")"
+        mode="$(stat -c '%a' "$path")"
 
-    cat >&2 <<EOF
+        if [[ "$actual" == "$expected" ]]
+        then
+            log_info "Mail store ${path} ownership ${actual} (mode ${mode}) matches Dovecot mail user"
+            continue
+        fi
+
+        cat >&2 <<EOF
 
 [ERROR] ${path} ownership is ${actual}, but Dovecot mail delivery runs as ${expected}.
 
 Applying chmod o-rwx on a mail store not owned by the mail user can break mailbox
-traversal and silently stop mail delivery (D1 — see docs/reports/PROMPT-20.1-report.md).
+traversal and silently stop mail delivery (see docs/reports/PROMPT-20.1-report.md).
 
 Remediation (operator must fix ownership before re-running installer):
   1. Confirm the mail user:  doveconf -h mail_uid mail_gid
-  2. If ${expected} should own ${path}, fix ownership per your iRedMail / host docs
+  2. Fix ownership of the detected store directory (${path}) per your iRedMail / host docs
      (this installer does NOT auto-chown an existing mail store).
   3. Re-run:  sudo ./delta-transit-install.sh
 
 EOF
-    fatal "Refusing to harden ${path} until ownership is ${expected} (found ${actual})"
+        fatal "Refusing to harden ${path} until ownership is ${expected} (found ${actual})"
+    done
 }
 
 harden_maildir_permissions() {
-    if [[ -d /var/vmail ]]
+    if ! detect_mail_store_directories
     then
-        verify_vmail_ownership_before_harden
-        chmod o-rwx /var/vmail
+        return 1
     fi
+
+    verify_mail_store_ownership_before_harden
+
+    local path
+    for path in "${DETECTED_MAIL_STORE_DIRS[@]}"
+    do
+        chmod o-rwx "$path"
+        log_info "Hardened mail store permissions (chmod o-rwx): ${path}"
+    done
 
     if [[ -d /var/mail ]]
     then
         chmod o-rwx /var/mail
+        log_info "Hardened legacy mail spool permissions (chmod o-rwx): /var/mail"
     fi
 }
 
 validate_www_data_has_no_maildir_access() {
     local violations=0
-    local paths=( /var/vmail /var/mail )
     local path
-    for path in "${paths[@]}"
+
+    if [[ "${#DETECTED_MAIL_STORE_DIRS[@]}" -eq 0 ]]
+    then
+        detect_mail_store_directories || return 1
+    fi
+
+    for path in "${DETECTED_MAIL_STORE_DIRS[@]}" "${DETECTED_MAILBOX_HOMES[@]}"
     do
-        [[ -d "$path" ]] || continue
+        [[ -n "$path" ]] || continue
         if runuser -u www-data -- test -r "$path" 2>/dev/null
         then
             log_warn "www-data can access: $path"
             violations=1
         fi
     done
+
+    if [[ -d /var/mail ]]
+    then
+        if runuser -u www-data -- test -r /var/mail 2>/dev/null
+        then
+            log_warn "www-data can access: /var/mail"
+            violations=1
+        fi
+    fi
+
     if [[ "$violations" -ne 0 ]]
     then
         fatal "www-data still has Maildir access"
