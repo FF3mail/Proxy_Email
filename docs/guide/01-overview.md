@@ -66,6 +66,8 @@
 |------|------------|
 | `/opt/delta-transit/venv/` | Виртуальное окружение Python (зависимости демона) |
 | `/usr/local/bin/mail-proxy-daemon.py` | Установленный демон |
+| `/usr/local/bin/verify-install-regression.sh` | Пост-установочные регрессионные проверки (рядом с `mail-store-detect.sh`) |
+| `/usr/local/bin/mail-store-detect.sh` | Общая библиотека определения каталога хранения почты (Dovecot + iRedMail) |
 | `/etc/mail-proxy/crypto.key` | Ключ AES-256 для паролей и токенов |
 | `/etc/mail-proxy/db.conf` | Подключение к MariaDB (секция `[db]`) |
 | `/var/log/mail-proxy/` | Логи демона и веб-панели |
