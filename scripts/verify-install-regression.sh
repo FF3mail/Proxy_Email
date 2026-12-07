@@ -13,8 +13,13 @@ FAILURES=0
 pass() { echo "[PASS] $*"; }
 fail() { echo "[FAIL] $*"; FAILURES=$((FAILURES + 1)); }
 
-# shellcheck source=php_fpm_intl_verify.sh disable=SC1091
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/php_fpm_intl_verify.sh"
+_verify_script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_php_fpm_intl_lib=""
+if [[ -f "${_verify_script_dir}/php_fpm_intl_verify.sh" ]]; then
+    _php_fpm_intl_lib="${_verify_script_dir}/php_fpm_intl_verify.sh"
+elif [[ -f "${_verify_script_dir}/../scripts/php_fpm_intl_verify.sh" ]]; then
+    _php_fpm_intl_lib="${_verify_script_dir}/../scripts/php_fpm_intl_verify.sh"
+fi
 
 _resolve_mail_proxy_daemon_py() {
     local candidates=(
@@ -40,18 +45,25 @@ else
     fail "PHP CLI intl extension missing (install php-intl)"
 fi
 
-if php_fpm_intl_detect_panel_environment; then
-    if php_fpm_intl_wait_fpm_binary_ready; then
-        if php_fpm_intl_fpm_sapi_has_intl; then
-            pass "PHP FPM SAPI intl extension loaded (php-fpm${PHP_FPM_VERSION} -m)"
+if [[ -z "$_php_fpm_intl_lib" ]]; then
+    fail "php_fpm_intl_verify.sh not found (expected beside verify script or repo scripts/)"
+else
+    # shellcheck source=php_fpm_intl_verify.sh disable=SC1091
+    # shellcheck disable=SC1090
+    source "$_php_fpm_intl_lib"
+    if php_fpm_intl_detect_panel_environment; then
+        if php_fpm_intl_wait_fpm_binary_ready; then
+            if php_fpm_intl_fpm_sapi_has_intl; then
+                pass "PHP FPM SAPI intl extension loaded (php-fpm${PHP_FPM_VERSION} -m)"
+            else
+                fail "PHP FPM SAPI intl extension missing — install php-intl for PHP-FPM ${PHP_FPM_VERSION} (php-fpm binary -m, not CLI php -m)"
+            fi
         else
-            fail "PHP FPM SAPI intl extension missing — install php-intl for PHP-FPM ${PHP_FPM_VERSION} (php-fpm binary -m, not CLI php -m)"
+            fail "PHP-FPM binary php-fpm${PHP_FPM_VERSION} not detectable within ${PHP_FPM_INTL_READY_MAX_WAIT}s (upgrade/restart in progress — not an intl check failure)"
         fi
     else
-        fail "PHP-FPM binary php-fpm${PHP_FPM_VERSION} not detectable within ${PHP_FPM_INTL_READY_MAX_WAIT}s (upgrade/restart in progress — not an intl check failure)"
+        fail "PHP-FPM panel pool not detected — cannot verify FPM SAPI intl (expected /etc/php/*/fpm/php.ini and pool.d/www.conf)"
     fi
-else
-    fail "PHP-FPM panel pool not detected — cannot verify FPM SAPI intl (expected /etc/php/*/fpm/php.ini and pool.d/www.conf)"
 fi
 
 if systemctl is-active --quiet mail-proxy.service; then
@@ -224,44 +236,81 @@ if [[ -f "$PANEL_VHOST" ]]; then
     fi
 fi
 
-# PROMPT-34 (D1): /var/vmail must be owned by Dovecot mail user before hardening.
-if [[ -d /var/vmail ]]; then
-    _vmail_expected=""
-    _vmail_actual="$(stat -c '%U:%G' /var/vmail)"
-    if command -v doveconf >/dev/null 2>&1; then
-        _uid="$(doveconf -h mail_uid 2>/dev/null || true)"
-        _gid="$(doveconf -h mail_gid 2>/dev/null || true)"
-        if [[ -n "$_uid" ]]; then
-            if [[ "$_uid" =~ ^[0-9]+$ ]]; then
-                _u="$(id -nu "$_uid" 2>/dev/null || echo "$_uid")"
+# Issue #249: detected Dovecot/iRedMail mail store nodes (not top-level /var/vmail).
+_mail_store_lib=""
+if [[ -f "${_verify_script_dir}/mail-store-detect.sh" ]]; then
+    _mail_store_lib="${_verify_script_dir}/mail-store-detect.sh"
+elif [[ -f "${_verify_script_dir}/../scripts/mail-store-detect.sh" ]]; then
+    _mail_store_lib="${_verify_script_dir}/../scripts/mail-store-detect.sh"
+fi
+if [[ -z "$_mail_store_lib" ]]; then
+    fail "mail-store-detect.sh not found (expected beside verify script or repo scripts/)"
+else
+    if ! declare -F log_error >/dev/null 2>&1; then
+        log_error() { echo "[ERROR] $*" >&2; }
+    fi
+    if ! declare -F log_info >/dev/null 2>&1; then
+        log_info() { :; }
+    fi
+    if ! declare -F log_warn >/dev/null 2>&1; then
+        log_warn() { :; }
+    fi
+    if ! declare -F log_ok >/dev/null 2>&1; then
+        log_ok() { :; }
+    fi
+    if ! declare -F fatal >/dev/null 2>&1; then
+        fatal() { echo "[FATAL] $*"; exit 1; }
+    fi
+    if ! declare -F register_tmpfile >/dev/null 2>&1; then
+        register_tmpfile() { :; }
+    fi
+    MAIL_STORE_DETECT_NO_FATAL=1
+    # shellcheck disable=SC1090
+    source "$_mail_store_lib"
+    if detect_mail_store_directories; then
+        _mail_user=""
+        _mail_group=""
+        if command -v doveconf >/dev/null 2>&1; then
+            _uid="$(doveconf -h mail_uid 2>/dev/null || true)"
+            _gid="$(doveconf -h mail_gid 2>/dev/null || true)"
+            if [[ -n "$_uid" ]]; then
+                if [[ "$_uid" =~ ^[0-9]+$ ]]; then
+                    _mail_user="$(id -nu "$_uid" 2>/dev/null || echo "$_uid")"
+                else
+                    _mail_user="$_uid"
+                fi
             else
-                _u="$_uid"
+                _mail_user="vmail"
+            fi
+            if [[ -n "$_gid" ]]; then
+                if [[ "$_gid" =~ ^[0-9]+$ ]]; then
+                    _mail_group="$(id -ng "$_gid" 2>/dev/null || echo "$_gid")"
+                else
+                    _mail_group="$_gid"
+                fi
+            else
+                _mail_group="vmail"
             fi
         else
-            _u="vmail"
+            _mail_user="vmail"
+            _mail_group="vmail"
         fi
-        if [[ -n "$_gid" ]]; then
-            if [[ "$_gid" =~ ^[0-9]+$ ]]; then
-                _g="$(id -ng "$_gid" 2>/dev/null || echo "$_gid")"
+        _vmail_expected="${_mail_user}:${_mail_group}"
+        for _store in "${DETECTED_MAIL_STORE_DIRS[@]}"; do
+            _store_actual="$(stat -c '%U:%G' "$_store")"
+            if [[ "$_store_actual" == "$_vmail_expected" ]]; then
+                pass "mail store ${_store} ownership ${_store_actual} matches Dovecot mail user (${_vmail_expected})"
             else
-                _g="$_gid"
+                fail "mail store ${_store} ownership ${_store_actual} does not match Dovecot mail user (${_vmail_expected})"
             fi
-        else
-            _g="vmail"
-        fi
-        _vmail_expected="${_u}:${_g}"
+            if runuser -u "${_mail_user}" -- test -x "$_store" 2>/dev/null; then
+                pass "mail user can traverse detected store ${_store}"
+            else
+                fail "mail user (${_mail_user}) cannot traverse detected store ${_store}"
+            fi
+        done
     else
-        _vmail_expected="vmail:vmail"
-    fi
-    if [[ "$_vmail_actual" == "$_vmail_expected" ]]; then
-        pass "/var/vmail ownership ${_vmail_actual} matches Dovecot mail user (${_vmail_expected})"
-    else
-        fail "/var/vmail ownership ${_vmail_actual} does not match Dovecot mail user (${_vmail_expected})"
-    fi
-    if runuser -u "${_u:-vmail}" -- test -x /var/vmail 2>/dev/null; then
-        pass "mail user can traverse /var/vmail"
-    else
-        fail "mail user (${_u:-vmail}) cannot traverse /var/vmail"
+        fail "mail store detection failed (Dovecot/iRedMail); see installer messages above"
     fi
 fi
 

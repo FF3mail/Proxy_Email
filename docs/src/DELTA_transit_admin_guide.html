@@ -91,7 +91,7 @@ Yandex и Microsoft с <code>ON DUPLICATE KEY UPDATE</code>, то есть по�
   <li><strong>Preflight</strong> — проверка обязательных файлов, прав запуска (root), ОС.</li>
   <li><strong>Packages</strong> — установка APT-пакетов.</li>
   <li><strong>Database</strong> — применение <code>schema.sql</code>, создание пользователя БД.</li>
-  <li><strong>Users/Groups</strong> — создание <code>mail-proxy-logs</code>, <code>mail-proxy-crypto</code>, удаление <code>www-data</code> из группы <code>vmail</code>, если он там оказался (см. раздел 8).</li>
+  <li><strong>Users/Groups</strong> — создание <code>mail-proxy-logs</code>, <code>mail-proxy-crypto</code>, удаление <code>www-data</code> из группы <code>vmail</code>, определение каталога хранения почты (Dovecot + iRedMail) и усиление прав только на обнаруженном узле, не на верхнем <code>/var/vmail</code> (см. раздел 8).</li>
   <li><strong>Python</strong> — создание venv в <code>/opt/delta-transit/venv</code>, установка <code>requirements.txt</code>.</li>
   <li><strong>Web</strong> — копирование <code>web/</code> в <code>/var/www/mail-proxy</code>, права 0644 / 0755.</li>
   <li><strong>Postfix</strong> — интеграция с локальным Postfix.</li>
@@ -104,6 +104,19 @@ Yandex и Microsoft с <code>ON DUPLICATE KEY UPDATE</code>, то есть по�
 </ol>
 
 <pre>sudo ./delta-transit-install.sh</pre>
+
+<h3>2.3.1. Пользователь vmail и каталог хранения почты</h3>
+
+<p>Демон работает от <code>vmail</code>. На iRedMail верхний каталог <code>/var/vmail</code> часто остаётся с владельцем,
+отличным от почтового пользователя Dovecot, и правами <code>0755</code>; данные лежат в <strong>обнаруженном</strong>
+каталоге узла хранения (например <code>/var/vmail/vmail1</code>), который Dovecot берёт из userdb/SQL
+(<code>storagebasedirectory</code> / <code>storagenode</code>). Установщик <strong>не меняет</strong> верхний
+<code>/var/vmail</code>, определяет каталог(и) хранения через Dovecot + iRedMail и только на них выполняет проверку
+владельца и <code>chmod o-rwx</code>.</p>
+
+<p>Установщик также копирует в <code>/usr/local/bin/</code> скрипты
+<code>verify-install-regression.sh</code>, <code>mail-store-detect.sh</code> (библиотека определения каталога)
+и <code>php_fpm_intl_verify.sh</code> (проверка intl PHP CLI / PHP-FPM для регрессионного скрипта).</p>
 
 <h3>2.4. Настройка /etc/mail-proxy/db.conf и crypto.key</h3>
 
@@ -300,6 +313,7 @@ sudo systemctl status mail-proxy.service</pre>
     <tr><td>2</td><td>Права на <code>crypto.key</code> / <code>db.conf</code></td><td>✅ Закрыт</td><td>Установлены права 0640 (<code>root:mail-proxy-crypto</code>).</td></tr>
     <tr><td>3</td><td>systemd hardening</td><td>✅ Закрыт</td><td>Unit включает NoNewPrivileges, ProtectSystem=strict и др.</td></tr>
     <tr><td>4</td><td>SSRF-защита (OAuth2 эндпоинты)</td><td>✅ Закрыт</td><td><code>assertSafeOAuthEndpoint()</code> блокирует loopback/приватные IP.</td></tr>
+    <tr><td>5</td><td>Каталог хранения почты (узел, не верхний <code>/var/vmail</code>)</td><td>✅ Закрыт</td><td>Определение через iRedMail SQL + <code>doveadm user -f home</code>; проверка <code>./scripts/verify-install-regression.sh</code> или <code>/usr/local/bin/verify-install-regression.sh</code>.</td></tr>
   </tbody>
 </table>
 
@@ -318,6 +332,17 @@ sudo systemctl status mail-proxy.service</pre>
 для исключения разрывов экранирования на стыках.</p>
 
 <h2>10. Типовые неисправности (troubleshooting)</h2>
+
+<h3>10.1. Ошибка владельца или определения каталога хранения при установке</h3>
+
+<p>Сообщения вида <code>Refusing to harden /path/to/store until ownership is vmail:vmail</code> или
+<code>Mail store detection failed</code> останавливают фазу Users/Groups. Узел хранения определяется по iRedMail
+(<code>virtual_mailbox_maps.cf</code> → SQL <code>storagebasedirectory</code>/<code>storagenode</code>) и сверяется с
+<code>doveadm user -f home</code>. Верхний <code>/var/vmail</code> не требуется от <code>vmail</code> и не усиливается.</p>
+
+<p>Действия: проверьте <code>doveconf -h mail_uid mail_gid</code>, доступ к БД <code>vmail</code>, карту Postfix и
+повторно запустите <code>sudo ./delta-transit-install.sh</code>. При ошибке владельца исправьте
+<strong>обнаруженный</strong> каталог узла, не обязательно <code>/var/vmail</code>.</p>
 
 <p>При ошибках старта проверьте валидность hex-ключа:
 <code>wc -c /etc/mail-proxy/crypto.key</code> (ожидается 64 символа) и права доступа.</p>

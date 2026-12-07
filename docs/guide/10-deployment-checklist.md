@@ -236,13 +236,13 @@ rm -f "$APP_CNF"
 
 ---
 
-## 13. /var/vmail (PROMPT-34)
+## 13. Каталог хранения почты (issue #249)
 
-- [ ] Владелец `/var/vmail` согласован с Dovecot (`doveconf mail_uid`)
-- [ ] Пользователь почты может traverse каталог
+- [ ] Установщик определил узел(ы) хранения (Dovecot + iRedMail); верхний `/var/vmail` не обязан быть `vmail:vmail`
+- [ ] Владелец **обнаруженного** каталога узла согласован с Dovecot (`doveconf mail_uid`)
+- [ ] Пользователь почты может traverse обнаруженный каталог
 
 ```bash
-stat -c '%U:%G' /var/vmail
 doveconf mail_uid mail_gid
 ./scripts/verify-install-regression.sh
 ```

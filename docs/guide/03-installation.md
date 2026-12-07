@@ -229,20 +229,25 @@ TLS certificate source:
 
 ## 3.7. Типичные проблемы при установке
 
-### Ошибка владельца /var/vmail
+### Ошибка владельца или определения каталога хранения
 
 ```
-Refusing to harden /var/vmail until ownership is vmail:vmail (found root:root)
+Refusing to harden /path/to/store until ownership is vmail:vmail (found …)
+```
+или
+```
+Mail store detection failed: …
 ```
 
-**Причина:** iRedMail часто держит `/var/vmail` как `root:root`, а Dovecot доставляет почту от пользователя из `doveconf mail_uid` / `mail_gid` (обычно `vmail:vmail`).  
-**Это жёсткая остановка:** установщик вызывает `fatal()` и **не продолжит** фазы UsersGroups и далее, пока владелец не совпадёт с почтовым пользователем Dovecot. Игнорировать сообщение нельзя — установка останется незавершённой.
+**Причина:** узел хранения определяется по iRedMail (`virtual_mailbox_maps.cf` → SQL `storagebasedirectory`/`storagenode`) и сверяется с `doveadm user -f home` для существующих ящиков. Верхний `/var/vmail` **не** требуется от `vmail` и **не** усиливается.  
+**Жёсткая остановка:** `fatal()` в фазе UsersGroups, пока каталог не определён однозначно и владелец обнаруженного узла не совпадает с `doveconf mail_uid` / `mail_gid`.
 
 **Действие:**
 
-1. Уточните ожидаемого владельца: `doveconf -h mail_uid mail_gid`
-2. Если для вашей схемы iRedMail владелец должен быть `vmail:vmail`, исправьте **осознанно** (по документации iRedMail / политике бэкапов), например: `chown vmail:vmail /var/vmail`
-3. **Полностью перезапустите** `./delta-transit-install.sh` и дождитесь прохождения фазы UsersGroups
+1. `doveconf -h mail_uid mail_gid`; убедитесь, что Dovecot запущен и ящики есть в `vmail.mailbox`
+2. При ошибке определения: проверьте `/etc/postfix/mysql/virtual_mailbox_maps.cf`, доступ к БД `vmail`, вывод `doveadm user -f home user@domain`
+3. При ошибке владельца: исправьте **обнаруженный** каталог узла (не обязательно `/var/vmail`) по документации iRedMail
+4. **Полностью перезапустите** `./delta-transit-install.sh`
 
 Установщик **не** выполняет `chown` на существующем хранилище автоматически.
 
