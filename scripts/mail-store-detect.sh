@@ -59,6 +59,61 @@ _mail_store_detection_fail() {
     return 1
 }
 
+# MySQL client helpers: use installer functions when sourced from delta-transit-install.sh.
+_ms_detect_mysql_write_client_option_file() {
+    local cnf="$1"
+    local user="$2"
+    local pass="$3"
+
+    if declare -F mysql_write_client_option_file >/dev/null 2>&1
+    then
+        mysql_write_client_option_file "$cnf" "$user" "$pass"
+        return $?
+    fi
+
+    touch "$cnf"
+    chmod 600 "$cnf"
+    if ! MYSQL_CNF_PASS="$pass" python3 - "$cnf" "$user" <<'PY'
+import os
+import sys
+
+cnf_path = sys.argv[1]
+user = sys.argv[2]
+password = os.environ.pop("MYSQL_CNF_PASS", "")
+if "\0" in password or "\n" in password or "\r" in password:
+    sys.exit(2)
+
+
+def cnf_value(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+with open(cnf_path, "w", encoding="utf-8") as f:
+    f.write("[client]\n")
+    f.write(f"user={cnf_value(user)}\n")
+    f.write(f"password={cnf_value(password)}\n")
+PY
+    then
+        rm -f "$cnf"
+        return 1
+    fi
+    return 0
+}
+
+_ms_detect_mysql_client_with_defaults_file() {
+    local cnf="$1"
+    shift
+
+    if declare -F mysql_client_with_defaults_file >/dev/null 2>&1
+    then
+        mysql_client_with_defaults_file "$cnf" "$@"
+        return $?
+    fi
+
+    mysql --defaults-file="${cnf}" "$@"
+}
+
 # Parse iRedMail postfix MySQL map (same keys as provision_vmail_lookup_config).
 _read_iredmail_mailbox_map_credentials() {
     local map_file="${DELTA_MAIL_STORE_MAP_FILE:-/etc/postfix/mysql/virtual_mailbox_maps.cf}"
@@ -103,13 +158,38 @@ _read_iredmail_mailbox_map_credentials() {
 }
 
 _iredmail_vmail_mysql() {
-    local cnf rc
+    local cnf rc old_umask
+
+    old_umask="$(umask)"
+    umask 077
     cnf="$(mktemp)"
-    register_tmpfile "$cnf"
-    mysql_write_client_option_file "$cnf" "$IREDMAIL_VMAIL_DB_USER" "$IREDMAIL_VMAIL_DB_PASS"
-    mysql_client_with_defaults_file "$cnf" -N -B -h "$IREDMAIL_VMAIL_DB_HOST" -P "$IREDMAIL_VMAIL_DB_PORT" "$IREDMAIL_VMAIL_DB_NAME" "$@"
-    rc=$?
-    rm -f "$cnf"
+    umask "$old_umask"
+
+    _ms_detect_mysql_cleanup_cnf() {
+        rm -f -- "$cnf"
+    }
+    trap '_ms_detect_mysql_cleanup_cnf' RETURN
+
+    if declare -F register_tmpfile >/dev/null 2>&1
+    then
+        register_tmpfile "$cnf"
+    fi
+
+    if ! _ms_detect_mysql_write_client_option_file \
+        "$cnf" "$IREDMAIL_VMAIL_DB_USER" "$IREDMAIL_VMAIL_DB_PASS"
+    then
+        _ms_detect_mysql_cleanup_cnf
+        trap - RETURN
+        return 1
+    fi
+
+    rc=0
+    _ms_detect_mysql_client_with_defaults_file \
+        "$cnf" -N -B -h "$IREDMAIL_VMAIL_DB_HOST" -P "$IREDMAIL_VMAIL_DB_PORT" \
+        "$IREDMAIL_VMAIL_DB_NAME" "$@" || rc=$?
+
+    _ms_detect_mysql_cleanup_cnf
+    trap - RETURN
     return "$rc"
 }
 

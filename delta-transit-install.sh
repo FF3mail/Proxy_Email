@@ -1783,6 +1783,10 @@ phase_users_groups() {
 DAEMON_TARGET="/usr/local/bin/mail-proxy-daemon.py"
 PURGE_SCRIPT_SOURCE="./scripts/purge_mail_passage_journal.py"
 PURGE_SCRIPT_TARGET="/usr/local/bin/purge_mail_passage_journal.py"
+VERIFY_REGRESSION_SOURCE="./scripts/verify-install-regression.sh"
+MAIL_STORE_DETECT_SOURCE="./scripts/mail-store-detect.sh"
+VERIFY_REGRESSION_TARGET="/usr/local/bin/verify-install-regression.sh"
+MAIL_STORE_DETECT_TARGET="/usr/local/bin/mail-store-detect.sh"
 
 ensure_python_modules() {
     python3 - <<'PY'
@@ -1912,6 +1916,24 @@ install_journal_purge_script() {
     mv "$tmp" "$PURGE_SCRIPT_TARGET"
 }
 
+install_verify_regression_scripts() {
+    local src dest
+    for src in "$VERIFY_REGRESSION_SOURCE" "$MAIL_STORE_DETECT_SOURCE"
+    do
+        [[ -f "$src" ]] || fatal "Missing regression helper: ${src}"
+    done
+    for src in "$VERIFY_REGRESSION_SOURCE" "$MAIL_STORE_DETECT_SOURCE"
+    do
+        case "$src" in
+            "$VERIFY_REGRESSION_SOURCE") dest="$VERIFY_REGRESSION_TARGET" ;;
+            "$MAIL_STORE_DETECT_SOURCE") dest="$MAIL_STORE_DETECT_TARGET" ;;
+            *) fatal "internal: unmapped regression script source" ;;
+        esac
+        install -m 0755 -T "$src" "$dest"
+    done
+    log_ok "Installed ${VERIFY_REGRESSION_TARGET} and ${MAIL_STORE_DETECT_TARGET}"
+}
+
 verify_daemon_syntax() {
     local dest_dir mod
     dest_dir="$(dirname "$DAEMON_TARGET")"
@@ -1982,6 +2004,7 @@ phase_python() {
     verify_required_python_packages || fatal "Не удалось проверить установленные пакеты."
     install_daemon_binary
     install_journal_purge_script
+    install_verify_regression_scripts
     verify_daemon_syntax
     verify_temp_dir_security
     verify_crypto_access

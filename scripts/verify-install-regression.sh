@@ -224,64 +224,83 @@ if [[ -f "$PANEL_VHOST" ]]; then
     fi
 fi
 
-# Issue #249: detected Dovecot/iRedMail mail store nodes (not top-level /var/vmail).  # pragma: allowlist secret
-_VERIFY_REPO_BASE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"  # pragma: allowlist secret
-# shellcheck source=mail-store-detect.sh disable=SC1091
-MAIL_STORE_DETECT_NO_FATAL=1
-log_info() { :; }
-log_warn() { :; }
-log_error() { echo "[ERROR] $*" >&2; }
-log_ok() { :; }
-fatal() { echo "[FATAL] $*"; exit 1; }
-register_tmpfile() { :; }
-mysql_write_client_option_file() { :; }
-mysql_client_with_defaults_file() { mysql "$@"; }
-# shellcheck disable=SC1090
-source "${_VERIFY_REPO_BASE}/scripts/mail-store-detect.sh"
-if detect_mail_store_directories; then
-    _mail_user=""
-    _mail_group=""
-    if command -v doveconf >/dev/null 2>&1; then
-        _uid="$(doveconf -h mail_uid 2>/dev/null || true)"
-        _gid="$(doveconf -h mail_gid 2>/dev/null || true)"
-        if [[ -n "$_uid" ]]; then
-            if [[ "$_uid" =~ ^[0-9]+$ ]]; then
-                _mail_user="$(id -nu "$_uid" 2>/dev/null || echo "$_uid")"
+# Issue #249: detected Dovecot/iRedMail mail store nodes (not top-level /var/vmail).
+_verify_script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_mail_store_lib=""
+if [[ -f "${_verify_script_dir}/mail-store-detect.sh" ]]; then
+    _mail_store_lib="${_verify_script_dir}/mail-store-detect.sh"
+elif [[ -f "${_verify_script_dir}/../scripts/mail-store-detect.sh" ]]; then
+    _mail_store_lib="${_verify_script_dir}/../scripts/mail-store-detect.sh"
+fi
+if [[ -z "$_mail_store_lib" ]]; then
+    fail "mail-store-detect.sh not found (expected beside verify script or repo scripts/)"
+else
+    if ! declare -F log_error >/dev/null 2>&1; then
+        log_error() { echo "[ERROR] $*" >&2; }
+    fi
+    if ! declare -F log_info >/dev/null 2>&1; then
+        log_info() { :; }
+    fi
+    if ! declare -F log_warn >/dev/null 2>&1; then
+        log_warn() { :; }
+    fi
+    if ! declare -F log_ok >/dev/null 2>&1; then
+        log_ok() { :; }
+    fi
+    if ! declare -F fatal >/dev/null 2>&1; then
+        fatal() { echo "[FATAL] $*"; exit 1; }
+    fi
+    if ! declare -F register_tmpfile >/dev/null 2>&1; then
+        register_tmpfile() { :; }
+    fi
+    MAIL_STORE_DETECT_NO_FATAL=1
+    # shellcheck disable=SC1090
+    source "$_mail_store_lib"
+    if detect_mail_store_directories; then
+        _mail_user=""
+        _mail_group=""
+        if command -v doveconf >/dev/null 2>&1; then
+            _uid="$(doveconf -h mail_uid 2>/dev/null || true)"
+            _gid="$(doveconf -h mail_gid 2>/dev/null || true)"
+            if [[ -n "$_uid" ]]; then
+                if [[ "$_uid" =~ ^[0-9]+$ ]]; then
+                    _mail_user="$(id -nu "$_uid" 2>/dev/null || echo "$_uid")"
+                else
+                    _mail_user="$_uid"
+                fi
             else
-                _mail_user="$_uid"
+                _mail_user="vmail"
+            fi
+            if [[ -n "$_gid" ]]; then
+                if [[ "$_gid" =~ ^[0-9]+$ ]]; then
+                    _mail_group="$(id -ng "$_gid" 2>/dev/null || echo "$_gid")"
+                else
+                    _mail_group="$_gid"
+                fi
+            else
+                _mail_group="vmail"
             fi
         else
             _mail_user="vmail"
-        fi
-        if [[ -n "$_gid" ]]; then
-            if [[ "$_gid" =~ ^[0-9]+$ ]]; then
-                _mail_group="$(id -ng "$_gid" 2>/dev/null || echo "$_gid")"
-            else
-                _mail_group="$_gid"
-            fi
-        else
             _mail_group="vmail"
         fi
+        _vmail_expected="${_mail_user}:${_mail_group}"
+        for _store in "${DETECTED_MAIL_STORE_DIRS[@]}"; do
+            _store_actual="$(stat -c '%U:%G' "$_store")"
+            if [[ "$_store_actual" == "$_vmail_expected" ]]; then
+                pass "mail store ${_store} ownership ${_store_actual} matches Dovecot mail user (${_vmail_expected})"
+            else
+                fail "mail store ${_store} ownership ${_store_actual} does not match Dovecot mail user (${_vmail_expected})"
+            fi
+            if runuser -u "${_mail_user}" -- test -x "$_store" 2>/dev/null; then
+                pass "mail user can traverse detected store ${_store}"
+            else
+                fail "mail user (${_mail_user}) cannot traverse detected store ${_store}"
+            fi
+        done
     else
-        _mail_user="vmail"
-        _mail_group="vmail"
+        fail "mail store detection failed (Dovecot/iRedMail); see installer messages above"
     fi
-    _vmail_expected="${_mail_user}:${_mail_group}"
-    for _store in "${DETECTED_MAIL_STORE_DIRS[@]}"; do
-        _store_actual="$(stat -c '%U:%G' "$_store")"
-        if [[ "$_store_actual" == "$_vmail_expected" ]]; then
-            pass "mail store ${_store} ownership ${_store_actual} matches Dovecot mail user (${_vmail_expected})"
-        else
-            fail "mail store ${_store} ownership ${_store_actual} does not match Dovecot mail user (${_vmail_expected})"
-        fi
-        if runuser -u "${_mail_user}" -- test -x "$_store" 2>/dev/null; then
-            pass "mail user can traverse detected store ${_store}"
-        else
-            fail "mail user (${_mail_user}) cannot traverse detected store ${_store}"
-        fi
-    done
-else
-    fail "mail store detection failed (Dovecot/iRedMail); see installer messages above"
 fi
 
 if [[ -f "$DB_CONF" ]]; then
