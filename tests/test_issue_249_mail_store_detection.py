@@ -16,6 +16,7 @@ from pathlib import Path
 _REPO = Path(__file__).resolve().parent.parent
 INSTALLER = _REPO / "delta-transit-install.sh"
 MAIL_STORE_DETECT = _REPO / "scripts" / "mail-store-detect.sh"
+VERIFY_REGRESSION = _REPO / "scripts" / "verify-install-regression.sh"
 
 _MAIL_STORE_FUNCTIONS = (
     "normalize_mail_path",
@@ -79,13 +80,25 @@ def _extract_mail_store_snippet(
         'log_error() { echo "[ERROR] $*" >&2; }',
         'log_ok() { echo "[OK] $*"; }',
         'fatal() { echo "[FATAL] $*"; exit 1; }',
-        "mysql_write_client_option_file() { :; }",
-        'mysql_client_with_defaults_file() { mysql "$@"; }',
         "MAIL_STORE_DOVEADM_SAMPLE_LIMIT=5",
         "DETECTED_MAIL_STORE_DIRS=()",
         "DETECTED_MAILBOX_HOMES=()",
+        f'source "{MAIL_STORE_DETECT.resolve()}"',
     ]
     for name in _MAIL_STORE_FUNCTIONS:
+        if name in (
+            "normalize_mail_path",
+            "_mail_store_detection_fail",
+            "_read_iredmail_mailbox_map_credentials",
+            "_iredmail_vmail_mysql",
+            "_collect_mail_store_nodes_from_iredmail_db",
+            "_collect_sample_mailbox_usernames_from_db",
+            "_collect_mailbox_homes_from_dovecot",
+            "_home_matches_store_node",
+            "detect_mail_store_directories",
+            "detect_dovecot_mail_store_owner",
+        ):
+            continue
         if name == "verify_mail_store_ownership_before_harden" and verify_body_override is not None:
             parts.append(f"{name}() {{\n{verify_body_override}\n}}")
             continue
@@ -192,10 +205,32 @@ esac
         )
         (self.bin_dir / "mysql").write_text(
             """#!/usr/bin/env bash
+args=("$@")
+defaults=""
+idx=0
+while [[ $idx -lt ${#args[@]} ]]; do
+  arg="${args[$idx]}"
+  case "$arg" in
+    --defaults-file=*) defaults="${arg#--defaults-file=}" ;;
+    --defaults-file)
+      next=$((idx + 1))
+      defaults="${args[$next]}"
+      ;;
+  esac
+  idx=$((idx + 1))
+done
+if [[ -n "$defaults" && -f "$defaults" && -n "${MYSQL_CRED_LOG:-}" ]]; then
+  if grep -q 'password=' "$defaults" && grep -q 'vmailuser' "$defaults"; then
+    echo "credentials_ok" >> "$MYSQL_CRED_LOG"
+  fi
+fi
+if [[ "${MYSQL_STUB_FAIL:-}" == "1" ]]; then
+  exit 1
+fi
 pfx="${MAIL_STORE_TEST_PREFIX:-}"
 sql=""
 prev=""
-for arg in "$@"; do
+for arg in "${args[@]}"; do
   if [[ "$prev" == "-e" ]]; then sql="$arg"; fi
   prev="$arg"
 done
@@ -251,16 +286,19 @@ exit 1
         *,
         env: dict[str, str] | None = None,
         expect_rc: int = 0,
+        strict_e: bool = False,
     ) -> subprocess.CompletedProcess[str]:
         merged = os.environ.copy()
         merged["PATH"] = f"{self.bin_dir}:{merged.get('PATH', '')}"
         merged["DELTA_MAIL_STORE_MAP_FILE"] = str(self.map_file)
         merged["MAIL_STORE_TEST_PREFIX"] = str(self.workdir)
         merged["MAIL_STORE_DETECT_NO_FATAL"] = "1"
+        merged.setdefault("MYSQL_CRED_LOG", str(self.workdir / "mysql_cred.log"))
         if env:
             merged.update(env)
+        set_line = "set -euo pipefail" if strict_e else "set -uo pipefail"
         proc = subprocess.run(
-            [_bash(), "-c", f'source "{self.snippet_path}"\n{script}'],
+            [_bash(), "-c", f'{set_line}\nsource "{self.snippet_path}"\n{script}'],
             capture_output=True,
             text=True,
             check=False,
@@ -450,14 +488,218 @@ harden_maildir_permissions
                 ),
                 encoding="utf-8",
             )
-            with self.assertRaises(AssertionError):
-                h.run(
-                    """
+            proc = h.run(
+                """
 detect_mail_store_directories
 verify_mail_store_ownership_before_harden
 """,
-                    expect_rc=0,
-                )
+                expect_rc=1,
+            )
+            self.assertIn("Refusing to harden", proc.stderr + proc.stdout)
+            h.snippet_path.write_text(
+                _extract_mail_store_snippet(_mail_store_source()),
+                encoding="utf-8",
+            )
+            h.run(
+                """
+detect_mail_store_directories
+verify_mail_store_ownership_before_harden
+""",
+                expect_rc=0,
+            )
+        finally:
+            h.close()
+
+    def test_strict_and_non_strict_pipefail_modes(self) -> None:
+        scenarios = (
+            "top_level_parent_unchanged_store_accepted",
+            "wrong_store_owner_refused",
+            "custom_store_path",
+        )
+        for name in scenarios:
+            for strict in (False, True):
+                with self.subTest(scenario=name, strict_e=strict):
+                    method = getattr(self, f"test_{name}")
+                    # Re-run body inline is heavy; call simplified checks
+                    h = MailStoreHarness()
+                    try:
+                        h.write_map()
+                        if name == "top_level_parent_unchanged_store_accepted":
+                            top = h.workdir / "var" / "vmail"
+                            store = top / "vmail1"
+                            h._write_stat_meta(top, "nobody:nogroup", "755")
+                            h._write_stat_meta(store, "vmail:vmail", "700")
+                            proc = h.run(
+                                "detect_mail_store_directories",
+                                expect_rc=0,
+                                strict_e=strict,
+                            )
+                            self.assertIn(str(store), proc.stdout)
+                        elif name == "wrong_store_owner_refused":
+                            store = h.workdir / "var" / "vmail" / "vmail1"
+                            h._write_stat_meta(store, "nobody:nogroup", "755")
+                            proc = h.run(
+                                "detect_mail_store_directories\nverify_mail_store_ownership_before_harden",
+                                expect_rc=1,
+                                strict_e=strict,
+                            )
+                            self.assertIn("Refusing to harden", proc.stderr + proc.stdout)
+                        elif name == "custom_store_path":
+                            store = h.workdir / "srv" / "mail" / "store-x"
+                            h._write_stat_meta(store, "vmail:vmail", "700")
+                            proc = h.run(
+                                "detect_mail_store_directories",
+                                env={"MYSQL_STUB_CUSTOM": "1"},
+                                expect_rc=0,
+                                strict_e=strict,
+                            )
+                            self.assertIn(str(store), proc.stdout)
+                    finally:
+                        h.close()
+
+    def test_mysql_option_file_removed_when_mysql_fails(self) -> None:
+        h = MailStoreHarness()
+        try:
+            h.write_map()
+            store = h.workdir / "var" / "vmail" / "vmail1"
+            h._write_stat_meta(store, "vmail:vmail", "700")
+            private_tmp = h.workdir / "tmp"
+            private_tmp.mkdir()
+            before = 0
+            proc = h.run(
+                """
+_read_iredmail_mailbox_map_credentials
+_iredmail_vmail_mysql -e "SELECT 1" || true
+""",
+                env={"MYSQL_STUB_FAIL": "1", "TMPDIR": str(private_tmp)},
+                expect_rc=0,
+                strict_e=True,
+            )
+            after = sum(1 for p in private_tmp.iterdir() if p.is_file())
+            self.assertEqual(before, after, proc.stderr)
+        finally:
+            h.close()
+
+    def test_detection_uses_mysql_defaults_file_credentials(self) -> None:
+        h = MailStoreHarness()
+        try:
+            h.write_map()
+            store = h.workdir / "var" / "vmail" / "vmail1"
+            h._write_stat_meta(store, "vmail:vmail", "700")
+            cred_log = h.workdir / "mysql_cred.log"
+            h.run("detect_mail_store_directories", env={"MYSQL_CRED_LOG": str(cred_log)})
+            log = cred_log.read_text(encoding="utf-8") if cred_log.exists() else ""
+            self.assertIn("credentials_ok", log)
+        finally:
+            h.close()
+
+
+class VerifyScriptMailStoreIntegrationTests(unittest.TestCase):
+    def _detection_runner(self, verify_dir: Path, harness: MailStoreHarness) -> str:
+        lib = verify_dir / "mail-store-detect.sh"
+        if not lib.is_file():
+            lib = _REPO / "scripts" / "mail-store-detect.sh"
+        return f"""
+set -uo pipefail
+_verify_script_dir="{verify_dir}"
+FAILURES=0
+pass() {{ echo "[PASS] $*"; }}
+fail() {{ echo "[FAIL] $*"; FAILURES=$((FAILURES + 1)); }}
+_mail_store_lib=""
+if [[ -f "${{_verify_script_dir}}/mail-store-detect.sh" ]]; then
+  _mail_store_lib="${{_verify_script_dir}}/mail-store-detect.sh"
+elif [[ -f "${{_verify_script_dir}}/../scripts/mail-store-detect.sh" ]]; then
+  _mail_store_lib="${{_verify_script_dir}}/../scripts/mail-store-detect.sh"
+fi
+if [[ -z "$_mail_store_lib" ]]; then
+  fail "mail-store-detect.sh not found (expected beside verify script or repo scripts/)"
+  exit 1
+fi
+log_error() {{ echo "[ERROR] $*" >&2; }}
+log_info() {{ :; }}
+log_warn() {{ :; }}
+log_ok() {{ :; }}
+fatal() {{ echo "[FATAL] $*"; exit 1; }}
+register_tmpfile() {{ :; }}
+MAIL_STORE_DETECT_NO_FATAL=1
+source "$_mail_store_lib"
+if detect_mail_store_directories; then
+  echo "[PASS] detect ok ${{DETECTED_MAIL_STORE_DIRS[*]}}"
+else
+  fail "mail store detection failed"
+fi
+exit "$FAILURES"
+"""
+
+    def test_verify_block_repo_layout(self) -> None:
+        h = MailStoreHarness()
+        try:
+            h.write_map()
+            store = h.workdir / "var" / "vmail" / "vmail1"
+            h._write_stat_meta(store, "vmail:vmail", "700")
+            cred_log = h.workdir / "cred.log"
+            env = {
+                "DELTA_MAIL_STORE_MAP_FILE": str(h.map_file),
+                "MAIL_STORE_TEST_PREFIX": str(h.workdir),
+                "MYSQL_CRED_LOG": str(cred_log),
+                "PATH": f"{h.bin_dir}:{os.environ.get('PATH', '')}",
+            }
+            script = self._detection_runner(_REPO / "scripts", h)
+            proc = subprocess.run(
+                [_bash(), "-c", script],
+                capture_output=True,
+                text=True,
+                check=False,
+                env={**os.environ, **env},
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            self.assertIn("[PASS] detect ok", proc.stdout)
+            self.assertIn("credentials_ok", cred_log.read_text(encoding="utf-8"))
+        finally:
+            h.close()
+
+    def test_verify_block_installed_layout(self) -> None:
+        h = MailStoreHarness()
+        try:
+            h.write_map()
+            store = h.workdir / "var" / "vmail" / "vmail1"
+            h._write_stat_meta(store, "vmail:vmail", "700")
+            inst_dir = h.workdir / "usr" / "local" / "bin"
+            inst_dir.mkdir(parents=True)
+            shutil.copy2(MAIL_STORE_DETECT, inst_dir / "mail-store-detect.sh")
+            env = {
+                "DELTA_MAIL_STORE_MAP_FILE": str(h.map_file),
+                "MAIL_STORE_TEST_PREFIX": str(h.workdir),
+                "PATH": f"{h.bin_dir}:{os.environ.get('PATH', '')}",
+            }
+            script = self._detection_runner(inst_dir, h)
+            proc = subprocess.run(
+                [_bash(), "-c", script],
+                capture_output=True,
+                text=True,
+                check=False,
+                env={**os.environ, **env},
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            self.assertIn("[PASS] detect ok", proc.stdout)
+        finally:
+            h.close()
+
+    def test_verify_block_missing_library_fails(self) -> None:
+        h = MailStoreHarness()
+        try:
+            empty = h.workdir / "empty-bin"
+            empty.mkdir()
+            script = self._detection_runner(empty, h)
+            proc = subprocess.run(
+                [_bash(), "-c", script],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=os.environ.copy(),
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("[FAIL] mail-store-detect.sh not found", proc.stdout + proc.stderr)
         finally:
             h.close()
 
