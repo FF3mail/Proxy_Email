@@ -222,8 +222,17 @@ sudo systemctl status mail-proxy.service</pre>
     <tr><td>Nginx</td><td><code>client_max_body_size</code></td><td>2M</td><td>Лимит тела HTTP-запроса веб-панели</td></tr>
     <tr><td>PHP-FPM</td><td><code>upload_max_filesize</code></td><td>2M</td><td>Лимит загружаемого файла</td></tr>
     <tr><td>PHP-FPM</td><td><code>memory_limit</code></td><td>256M</td><td>Лимит памяти PHP-процесса</td></tr>
+    <tr><td>Dovecot</td><td><code>quota_full_tempfail</code></td><td><code>yes</code> (протоколы <code>lmtp</code>, <code>lda</code>)</td><td>При переполнении ящика письмо остаётся в очереди Postfix</td></tr>
+    <tr><td>Dovecot</td><td><code>mail_max_userip_connections</code></td><td>50 (<code>imap</code>, <code>pop3</code>)</td><td>Лимит соединений с одного IP</td></tr>
+    <tr><td>Dovecot</td><td><code>imap_max_line_length</code></td><td>262144</td><td>Длина IMAP-строки (в doveconf может отображаться как 256 k)</td></tr>
   </tbody>
 </table>
+
+<p>Скрипт не ограничивается записью в файлы: после правок он сверяет <strong>эффективные</strong> значения
+<code>doveconf -h</code> (с фильтром <code>-f protocol=…</code> для параметров протокола). Правки выполняются
+после пробной проверки на временной копии <code>/etc/dovecot</code>; при несовпадении или отсутствии
+<code>doveconf</code> Dovecot считается ошибочным и не перезапускается. Повторный запуск при уже действующих
+лимитах идемпотентен (без лишних <code>.bak_*</code>).</p>
 
 <h3>4.1. Интерактивный шаг: квоты почтовых ящиков (MariaDB)</h3>
 
