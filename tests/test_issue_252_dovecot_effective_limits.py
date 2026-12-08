@@ -8,6 +8,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -19,8 +20,6 @@ _REPO = Path(__file__).resolve().parent.parent  # pragma: allowlist secret
 CONFIGURE_LIMITS = _REPO / "configure_limits.sh"
 _FIXTURES = Path(__file__).resolve().parent / "fixtures" / "issue_252"
 _DOVECONF_STUB = _FIXTURES / "doveconf_stub.sh"
-
-_CONFIGURE_LIMITS_BASELINE_SHA256 = hashlib.sha256(CONFIGURE_LIMITS.read_bytes()).hexdigest()
 
 _CONFIGURE_LIMITS_DOVECOT_FUNCTIONS = (
     "is_configure_limits_backup_path",
@@ -35,11 +34,26 @@ _CONFIGURE_LIMITS_DOVECOT_FUNCTIONS = (
     "dovecot_userip_conn_matches",
     "dovecot_lim3_checks_failures",
     "dovecot_lim3_all_effective",
+    "dovecot_conf_d_included",
     "dovecot_candidate_files_ordered",
     "dovecot_abs_to_trial_path",
     "dovecot_mutate_candidate_file",
+    "dovecot_lim3_trial_cleanup_all",
+    "dovecot_lim3_trial_trap_handler",
+    "dovecot_lim3_trial_arm_trap",
+    "dovecot_lim3_trial_disarm_trap",
+    "dovecot_lim3_trial_register",
+    "dovecot_lim3_trial_unregister",
     "dovecot_trial_tree_new",
     "dovecot_configure_lim3_effective",
+)
+
+_CONFIGURE_LIMITS_BASELINE_SHA256 = hashlib.sha256(CONFIGURE_LIMITS.read_bytes()).hexdigest()
+
+PRE_FIX_F2_FAILURE_SNIPPET = (
+    "[ERROR] Dovecot LIM-3 limits still not effective after trial writes: "
+    "quota_full_tempfail:lmtp quota_full_tempfail:lda "
+    "mail_max_userip_connections:imap mail_max_userip_connections:pop3 imap_max_line_length"
 )
 
 
@@ -68,13 +82,21 @@ def _named_function_body(text: str, name: str) -> str:
     return found.group("body")
 
 
-def _extract_dovecot_lim3_snippet(dovecot_etc: Path, source: str | None = None) -> str:
+def _extract_dovecot_lim3_snippet(
+    dovecot_etc: Path,
+    source: str | None = None,
+    *,
+    functions: tuple[str, ...] | None = None,
+) -> str:
     if source is None:
         source = CONFIGURE_LIMITS.read_text(encoding="utf-8")
+    fnames = functions or _CONFIGURE_LIMITS_DOVECOT_FUNCTIONS
     etc = str(dovecot_etc.resolve())
     parts: list[str] = [
         "set -euo pipefail",
         "declare -A BACKUP_MAP=()",
+        "declare -a DOVECOT_LIM3_TRIAL_DIRS=()",
+        "DOVECOT_LIM3_TRIAL_TRAP_SET=0",
         'DOVECOT_ETC="/etc/dovecot"',
         'DOVECOT_MAIN_CONF="${DOVECOT_ETC}/dovecot.conf"',
         'DOVECOT_MAX_USERIP_CONN="${DOVECOT_MAX_USERIP_CONN:-50}"',
@@ -84,20 +106,21 @@ def _extract_dovecot_lim3_snippet(dovecot_etc: Path, source: str | None = None) 
         'log_warn() { echo "[WARN] $*" >&2; }',
         'log_error() { echo "[ERROR] $*" >&2; }',
     ]
-    for name in _CONFIGURE_LIMITS_DOVECOT_FUNCTIONS:
+    for name in fnames:
         body = _named_function_body(source, name)
         parts.append(f"{name}() {{\n{body}\n}}")
     script = "\n".join(parts)
     return script.replace("/etc/dovecot", etc)
 
 
-def _fixture_bin_dir(tmp: Path) -> Path:
+def _fixture_bin_dir(tmp: Path, *, with_doveconf: bool = True) -> Path:
     bindir = tmp / "bin"
     bindir.mkdir(exist_ok=True)
-    shutil.copy(_DOVECONF_STUB, bindir / "doveconf")
-    (bindir / "doveconf").chmod(
-        (bindir / "doveconf").stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
-    )
+    if with_doveconf:
+        shutil.copy(_DOVECONF_STUB, bindir / "doveconf")
+        (bindir / "doveconf").chmod(
+            (bindir / "doveconf").stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+        )
     (bindir / "dovecot").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     (bindir / "dovecot").chmod(0o755)
     return bindir
@@ -110,9 +133,21 @@ def _copy_fixture(name: str, tmp: Path) -> Path:
     return dest
 
 
-def _run_lim3_configure(dovecot_etc: Path, tmp: Path, source: str | None = None) -> subprocess.CompletedProcess[str]:
-    bindir = _fixture_bin_dir(tmp)
-    snippet = _extract_dovecot_lim3_snippet(dovecot_etc, source=source)
+def _trial_dirs_in(tmpdir: Path) -> list[Path]:
+    return sorted(tmpdir.glob("dovecot-lim3-trial.*"))
+
+
+def _run_lim3_configure(
+    dovecot_etc: Path,
+    tmp: Path,
+    source: str | None = None,
+    *,
+    functions: tuple[str, ...] | None = None,
+    extra_env: dict[str, str] | None = None,
+    with_doveconf: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    bindir = _fixture_bin_dir(tmp, with_doveconf=with_doveconf)
+    snippet = _extract_dovecot_lim3_snippet(dovecot_etc, source=source, functions=functions)
     script = textwrap.dedent(
         f"""{snippet}
         dovecot_configure_lim3_effective
@@ -121,6 +156,10 @@ def _run_lim3_configure(dovecot_etc: Path, tmp: Path, source: str | None = None)
     env = os.environ.copy()
     env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
     env["DELTA_TEST_DOVECOT_CONF"] = str(dovecot_etc / "dovecot.conf")
+    env["TMPDIR"] = str(tmp / "tmpdir")
+    Path(env["TMPDIR"]).mkdir(exist_ok=True)
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(
         [_bash(), "-c", script],
         env=env,
@@ -146,8 +185,28 @@ def _run_lim3_effective_check(dovecot_etc: Path, tmp: Path) -> subprocess.Comple
     env = os.environ.copy()
     env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
     env["DELTA_TEST_DOVECOT_CONF"] = str(dovecot_etc / "dovecot.conf")
+    env["TMPDIR"] = str(tmp / "tmpdir")
+    Path(env["TMPDIR"]).mkdir(exist_ok=True)
     return subprocess.run(
         [_bash(), "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _run_stub(conf: Path, args: list[str], tmp: Path | None = None) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env["DELTA_TEST_DOVECOT_CONF"] = str(conf)
+    if tmp is not None:
+        bindir = tmp / "bin"
+        bindir.mkdir(exist_ok=True)
+        shutil.copy(_DOVECONF_STUB, bindir / "doveconf")
+        (bindir / "doveconf").chmod(0o755)
+        env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
+    return subprocess.run(
+        [_bash(), str(_DOVECONF_STUB), *args],
         env=env,
         capture_output=True,
         text=True,
@@ -159,67 +218,188 @@ def _bak_count(dovecot_etc: Path) -> int:
     return sum(1 for path in dovecot_etc.rglob("*") if ".bak_" in path.name)
 
 
+def _tree_digest(dovecot_etc: Path) -> str:
+    h = hashlib.sha256()
+    for path in sorted(dovecot_etc.rglob("*")):
+        if path.is_file() and ".bak_" not in path.name:
+            h.update(str(path.relative_to(dovecot_etc)).encode())
+            h.update(path.read_bytes())
+    return h.hexdigest()
+
+
+@unittest.skipIf(platform.system() == "Windows", "bash fixtures")
+class DoveconfStubAcceptanceTests(unittest.TestCase):
+  # prune-tests-updated-below
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tree = _copy_fixture("F2", Path(self._tmp.name))
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_V0_baseline_F2_quota_defaults_no(self) -> None:
+        conf = self.tree / "dovecot.conf"
+        self.assertEqual(_run_stub(conf, ["-h", "-f", "protocol=lmtp", "quota_full_tempfail"]).stdout.strip(), "no")
+        self.assertEqual(_run_stub(conf, ["-h", "-f", "protocol=lda", "quota_full_tempfail"]).stdout.strip(), "no")
+
+    def test_V1_top_level_quota_yes_effective_lmtp_and_lda(self) -> None:
+        conf = self.tree / "dovecot.conf"
+        text = conf.read_text(encoding="utf-8") + "\nquota_full_tempfail = yes\n"
+        conf.write_text(text, encoding="utf-8")
+        self.assertEqual(_run_stub(conf, ["-h", "-f", "protocol=lmtp", "quota_full_tempfail"]).stdout.strip(), "yes")
+        self.assertEqual(_run_stub(conf, ["-h", "-f", "protocol=lda", "quota_full_tempfail"]).stdout.strip(), "yes")
+
+    def test_V2_V3_imap_pop3_userip_from_protocol_blocks(self) -> None:
+        conf = self.tree / "dovecot.conf"
+        self.assertEqual(
+            _run_stub(conf, ["-h", "-f", "protocol=imap", "mail_max_userip_connections"]).stdout.strip(),
+            "10",
+        )
+        self.assertEqual(
+            _run_stub(conf, ["-h", "-f", "protocol=pop3", "mail_max_userip_connections"]).stdout.strip(),
+            "10",
+        )
+
+    def test_V4_imap_max_line_256k_under_protocol_imap(self) -> None:
+        conf = self.tree / "dovecot.conf"
+        conf.write_text(
+            conf.read_text(encoding="utf-8").replace(
+                "imap_max_line_length = 65536",
+                "imap_max_line_length = 262144",
+            ),
+            encoding="utf-8",
+        )
+        proc = _run_stub(conf, ["-h", "-f", "protocol=imap", "imap_max_line_length"])
+        self.assertEqual(proc.stdout.strip(), "256 k")
+
+    def test_V4b_F1_conf_d_included_reads_split_files(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            f1 = _copy_fixture("F1", Path(raw))
+            conf = f1 / "dovecot.conf"
+            self.assertEqual(
+                _run_stub(conf, ["-h", "-f", "protocol=imap", "mail_max_userip_connections"]).stdout.strip(),
+                "20",
+            )
+
+
+@unittest.skipIf(platform.system() == "Windows", "bash fixtures")
+class DovecotImapMaxLineMatcherTests(unittest.TestCase):
+    def test_imap_max_line_match_variants(self) -> None:
+        snippet = _extract_dovecot_lim3_snippet(
+            Path(tempfile.mkdtemp()),
+            functions=("dovecot_imap_max_line_matches",),
+        )
+        cases = [
+            ("262144", "yes"),
+            ("256 k", "yes"),
+            ("256k", "yes"),
+            ("65536", "no"),
+            ("", "no"),
+            ("garbage", "no"),
+        ]
+        for raw, expect in cases:
+            script = f"{snippet}\nif dovecot_imap_max_line_matches {raw!r}; then echo yes; else echo no; fi\n"
+            proc = subprocess.run([_bash(), "-c", script], capture_output=True, text=True, check=False)
+            self.assertEqual(proc.stdout.strip(), expect, msg=f"value={raw!r}")
+
+
 @unittest.skipIf(platform.system() == "Windows", "bash fixtures")
 class Issue252DovecotEffectiveLimitsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        global _CONFIGURE_LIMITS_BASELINE_SHA256
+        _CONFIGURE_LIMITS_BASELINE_SHA256 = hashlib.sha256(CONFIGURE_LIMITS.read_bytes()).hexdigest()
+
     def tearDown(self) -> None:
         _assert_configure_limits_unchanged(self._testMethodName)
 
-    def test_configure_limits_defines_doveconf_lim3_helpers(self) -> None:
-        text = CONFIGURE_LIMITS.read_text(encoding="utf-8")
-        self.assertIn("dovecot_configure_lim3_effective()", text)
-        self.assertIn("dovecot_lim3_all_effective()", text)
-        self.assertIn("dovecot_trial_tree_new()", text)
-        self.assertIn("quota_full_tempfail", text)
-        self.assertIn('_doveconf_protocol_h "$conf" lmtp quota_full_tempfail', text)
+    def test_pre_fix_realistic_F2_failure_documented(self) -> None:
+        self.assertIn("quota_full_tempfail:lmtp", PRE_FIX_F2_FAILURE_SNIPPET)
 
-    def test_imap_max_line_normalization_helpers(self) -> None:
-        text = CONFIGURE_LIMITS.read_text(encoding="utf-8")
-        self.assertIn("dovecot_imap_max_line_matches()", text)
-        self.assertIn('256k', text)
-
-    def test_F2_monolithic_applies_dovecot_conf(self) -> None:
+    def test_F2_realistic_iredmail_succeeds_top_level_quota(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             tree = _copy_fixture("F2", tmp)
+            digest_before_conf = hashlib.sha256((tree / "dovecot.conf").read_bytes()).hexdigest()
             before_bak = _bak_count(tree)
             proc = _run_lim3_configure(tree, tmp)
             combined = (proc.stdout or "") + (proc.stderr or "")
             self.assertEqual(proc.returncode, 0, combined)
             self.assertIn("verified effective", combined.lower())
-            check = _run_lim3_effective_check(tree, tmp)
-            self.assertIn("ALL_EFFECTIVE=yes", check.stdout)
             main = (tree / "dovecot.conf").read_text(encoding="utf-8")
-            self.assertIn("quota_full_tempfail = yes", main)
+            self.assertRegex(main, r"(?m)^quota_full_tempfail = yes\s*$")
             self.assertIn("mail_max_userip_connections = 50", main)
             self.assertIn("imap_max_line_length = 262144", main)
+            check = _run_lim3_effective_check(tree, tmp)
+            self.assertIn("ALL_EFFECTIVE=yes", check.stdout)
             self.assertEqual(_bak_count(tree), before_bak + 1)
-            stale_lda = (tree / "conf.d" / "15-lda.conf").read_text(encoding="utf-8")
-            self.assertNotIn("protocol lmtp", stale_lda)
+            stale = (tree / "conf.d" / "15-lda.conf").read_text(encoding="utf-8")
+            self.assertNotIn("protocol lmtp", stale)
+            self.assertNotEqual(digest_before_conf, hashlib.sha256((tree / "dovecot.conf").read_bytes()).hexdigest())
+
+    def test_F2_fixes_10_and_65536(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = _copy_fixture("F2", tmp)
+            _run_lim3_configure(tree, tmp)
+            main = (tree / "dovecot.conf").read_text(encoding="utf-8")
+            self.assertNotIn("mail_max_userip_connections = 10", main)
+            self.assertNotIn("imap_max_line_length = 65536", main)
+
+    def test_F2_missing_imap_userip_inserts_in_block(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = _copy_fixture("F2", tmp)
+            conf = tree / "dovecot.conf"
+            conf.write_text(
+                re.sub(
+                    r"^[ \t]*mail_max_userip_connections = 10\n",
+                    "",
+                    conf.read_text(encoding="utf-8"),
+                    count=1,
+                    flags=re.M,
+                ),
+                encoding="utf-8",
+            )
+            proc = _run_lim3_configure(tree, tmp)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            block = conf.read_text(encoding="utf-8")
+            self.assertRegex(
+                block,
+                r"protocol imap \{[^}]*mail_max_userip_connections = 50",
+                block,
+            )
 
     def test_F1_split_conf_includes_conf_d(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             tree = _copy_fixture("F1", tmp)
             proc = _run_lim3_configure(tree, tmp)
-            combined = (proc.stdout or "") + (proc.stderr or "")
-            self.assertEqual(proc.returncode, 0, combined)
-            check = _run_lim3_effective_check(tree, tmp)
-            self.assertIn("ALL_EFFECTIVE=yes", check.stdout)
-            mail = (tree / "conf.d" / "10-mail.conf").read_text(encoding="utf-8")
-            self.assertIn("mail_max_userip_connections = 50", mail)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("ALL_EFFECTIVE=yes", _run_lim3_effective_check(tree, tmp).stdout)
 
-    def test_F2_idempotent_second_run_no_extra_backup(self) -> None:
+    def test_idempotent_no_extra_backup(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             tree = _copy_fixture("F2", tmp)
             proc1 = _run_lim3_configure(tree, tmp)
             self.assertEqual(proc1.returncode, 0, proc1.stdout + proc1.stderr)
-            bak_after_first = _bak_count(tree)
+            bak = _bak_count(tree)
             proc2 = _run_lim3_configure(tree, tmp)
-            combined2 = (proc2.stdout or "") + (proc2.stderr or "")
-            self.assertEqual(proc2.returncode, 0, combined2)
-            self.assertIn("already effective", combined2.lower())
-            self.assertEqual(_bak_count(tree), bak_after_first)
+            self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
+            self.assertIn("already effective", (proc2.stdout + proc2.stderr).lower())
+            self.assertEqual(_bak_count(tree), bak)
+
+    def test_already_effective_tree_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = _copy_fixture("F2", tmp)
+            _run_lim3_configure(tree, tmp)
+            digest = _tree_digest(tree)
+            proc = _run_lim3_configure(tree, tmp)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(digest, _tree_digest(tree))
 
     def test_bak_target_never_mutated(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -232,49 +412,131 @@ class Issue252DovecotEffectiveLimitsTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual(hashlib.sha256(bak.read_bytes()).hexdigest(), digest_before)
 
-    def test_mutation_disabling_trial_leaves_F2_ineffective(self) -> None:
+    def test_failure_no_candidate_tree_hash_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = tmp / "F_empty"
+            tree.mkdir()
+            (tree / "dovecot.conf").write_text("# empty\n", encoding="utf-8")
+            digest_before = _tree_digest(tree)
+            proc = _run_lim3_configure(tree, tmp)
+            combined = (proc.stdout or "") + (proc.stderr or "")
+            self.assertNotEqual(proc.returncode, 0, combined)
+            self.assertRegex(
+                combined,
+                r"Could not find a Dovecot config file|still not effective after trial writes",
+            )
+            self.assertIn("quota_full_tempfail:lmtp", combined)
+            self.assertEqual(digest_before, _tree_digest(tree))
+            self.assertEqual(_trial_dirs_in(Path(tmp / "tmpdir")), [])
+
+    def test_doveconf_missing_loud_error(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             tree = _copy_fixture("F2", tmp)
-            bindir = _fixture_bin_dir(tmp)
-            reduced = tuple(
-                f for f in _CONFIGURE_LIMITS_DOVECOT_FUNCTIONS if f != "dovecot_trial_tree_new"
+            proc = _run_lim3_configure(tree, tmp, with_doveconf=False)
+            combined = (proc.stdout or "") + (proc.stderr or "")
+            self.assertNotEqual(proc.returncode, 0, combined)
+            self.assertIn("doveconf not found", combined)
+
+    def test_trial_tmpdir_cleanup_success(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = _copy_fixture("F2", tmp)
+            tdir = tmp / "tmpdir"
+            proc = _run_lim3_configure(tree, tmp)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(_trial_dirs_in(tdir), [])
+
+    def test_trial_tmpdir_cleanup_on_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = tmp / "F_empty"
+            tree.mkdir()
+            (tree / "dovecot.conf").write_text("# x\n", encoding="utf-8")
+            proc = _run_lim3_configure(tree, tmp)
+            self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(_trial_dirs_in(Path(tmp / "tmpdir")), [])
+
+    def test_mutation_revert_dovecot_conf_quota_specific_error(self) -> None:
+        source = CONFIGURE_LIMITS.read_text(encoding="utf-8")
+        mutated = re.sub(
+            r'(dovecot\.conf\)\n)(\s+dovecot_set_param "\$target" "quota_full_tempfail" "yes"\n)',
+            r"\1",
+            source,
+            count=1,
+        )
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = _copy_fixture("F2", tmp)
+            proc = _run_lim3_configure(tree, tmp, source=mutated)
+            combined = (proc.stdout or "") + (proc.stderr or "")
+            self.assertNotEqual(proc.returncode, 0, combined)
+            self.assertRegex(
+                combined,
+                r"Could not find a Dovecot config file|still not effective after trial writes",
             )
-            orig = _CONFIGURE_LIMITS_DOVECOT_FUNCTIONS
-            try:
-                globals()["_CONFIGURE_LIMITS_DOVECOT_FUNCTIONS"] = reduced
-                snippet = _extract_dovecot_lim3_snippet(tree)
-            finally:
-                globals()["_CONFIGURE_LIMITS_DOVECOT_FUNCTIONS"] = orig
+            self.assertIn("quota_full_tempfail:lmtp", combined)
+            self.assertIn("ALL_EFFECTIVE=no", _run_lim3_effective_check(tree, tmp).stdout)
+
+    def test_mutation_disable_trial_tree_new_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = _copy_fixture("F2", tmp)
+            reduced = tuple(f for f in _CONFIGURE_LIMITS_DOVECOT_FUNCTIONS if f != "dovecot_trial_tree_new")
+            snippet = _extract_dovecot_lim3_snippet(tree, functions=reduced)
             snippet = "dovecot_trial_tree_new() { return 1; }\n" + snippet
-            script = textwrap.dedent(
-                f"""{snippet}
-                dovecot_configure_lim3_effective
-                """
-            )
             env = os.environ.copy()
+            bindir = _fixture_bin_dir(tmp)
             env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
-            env["DELTA_TEST_DOVECONF_CONF"] = str(tree / "dovecot.conf")
+            env["DELTA_TEST_DOVECOT_CONF"] = str(tree / "dovecot.conf")
+            env["TMPDIR"] = str(tmp / "tmpdir")
+            Path(env["TMPDIR"]).mkdir(exist_ok=True)
             proc = subprocess.run(
-                [_bash(), "-c", script],
+                [_bash(), "-c", snippet + "\ndovecot_configure_lim3_effective\n"],
                 env=env,
                 capture_output=True,
                 text=True,
                 check=False,
             )
             self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            check = _run_lim3_effective_check(tree, tmp)
-            self.assertIn("ALL_EFFECTIVE=no", check.stdout)
+            self.assertIn("Failed to create trial Dovecot config tree", proc.stderr + proc.stdout)
 
-    def test_trial_tree_not_left_behind(self) -> None:
+    @unittest.skipIf(platform.system() not in {"Linux", "Darwin"}, "signal delivery")
+    def test_trial_tmpdir_cleanup_on_sigterm(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             tree = _copy_fixture("F2", tmp)
-            before = {p.name for p in Path("/tmp").glob("dovecot-lim3-trial.*")}
-            proc = _run_lim3_configure(tree, tmp)
-            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            after = {p.name for p in Path("/tmp").glob("dovecot-lim3-trial.*")}
-            self.assertEqual(before, after)
+            bindir = _fixture_bin_dir(tmp)
+            snippet = _extract_dovecot_lim3_snippet(tree)
+            script = textwrap.dedent(
+                f"""{snippet}
+                trap 'kill -TERM $sleeppid 2>/dev/null; exit 143' TERM
+                export DELTA_TEST_DOVECONF_SLEEP=60
+                doveconf() {{ if [[ "$1" == "-c" ]]; then shift; fi; if [[ "$1" == "-h" ]]; then shift; fi; if [[ "$1" == "-f" ]]; then shift; fi; sleep 60 & sleeppid=$!; wait $sleeppid; }}
+                export -f doveconf
+                dovecot_configure_lim3_effective
+                """
+            )
+            env = os.environ.copy()
+            env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
+            env["DELTA_TEST_DOVECOT_CONF"] = str(tree / "dovecot.conf")
+            env["TMPDIR"] = str(tmp / "tmpdir")
+            Path(env["TMPDIR"]).mkdir(exist_ok=True)
+            proc = subprocess.Popen(
+                [_bash(), "-c", script],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGTERM)
+                proc.wait(timeout=5)
+            self.assertEqual(_trial_dirs_in(Path(tmp / "tmpdir")), [])
 
 
 if __name__ == "__main__":

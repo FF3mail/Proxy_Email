@@ -4,6 +4,7 @@ set -euo pipefail
 
 CONF=""
 PROTOCOL=""
+SLEEP_ON_CALL=0
 
 usage() {
     echo "doveconf_stub: unsupported invocation" >&2
@@ -34,6 +35,10 @@ done
 
 [[ $# -eq 1 ]] || usage
 KEY="$1"
+
+if [[ -n "${DELTA_TEST_DOVECONF_SLEEP:-}" ]]; then
+    sleep "${DELTA_TEST_DOVECONF_SLEEP}"
+fi
 
 if [[ -z "$CONF" ]]; then
     if [[ -n "${DELTA_TEST_DOVECOT_CONF:-}" ]]; then
@@ -117,8 +122,17 @@ resolve_value() {
             [[ -n "$val" ]] && last="$val"
         fi
     done < <(_collect_files "$cfg_dir")
+
+    if [[ -z "$last" && "$KEY" == "quota_full_tempfail" && -n "$PROTOCOL" ]]; then
+        last="no"
+    fi
+
     if [[ -n "$last" ]]; then
-        printf '%s' "$last"
+        if [[ "$KEY" == "imap_max_line_length" && "$last" == "262144" ]]; then
+            printf '%s' "256 k"
+        else
+            printf '%s' "$last"
+        fi
         return 0
     fi
     return 1
