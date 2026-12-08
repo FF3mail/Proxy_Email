@@ -280,6 +280,472 @@ dovecot_set_param() {
     fi
 }
 
+# FIX-CL-8 (#252): эффективные значения LIM-3 проверяются через doveconf; правки
+# вносятся только в файлы, которые Dovecot реально читает (проба на копии дерева).
+
+DOVECOT_ETC="/etc/dovecot"
+DOVECOT_MAIN_CONF="${DOVECOT_ETC}/dovecot.conf"
+declare -a DOVECOT_LIM3_TRIAL_DIRS=()
+DOVECOT_LIM3_TRIAL_TRAP_SET=0
+DOVECOT_LIM3_TRIAL_LAST=""
+
+doveconf_available() {
+    command -v doveconf >/dev/null 2>&1
+}
+
+_doveconf_h() {
+    local conf="${1:-}"
+    shift
+    if [[ -z "$conf" ]]; then
+        conf="$DOVECOT_MAIN_CONF"
+    fi
+    doveconf -c "$conf" -h "$@"
+}
+
+_doveconf_protocol_h() {
+    local conf="${1:-}"
+    local protocol="$2"
+    shift 2
+    if [[ -z "$conf" ]]; then
+        conf="$DOVECOT_MAIN_CONF"
+    fi
+    doveconf -c "$conf" -h -f "protocol=${protocol}" "$@"
+}
+
+dovecot_imap_max_line_matches() {
+    local raw="${1,,}"
+    raw="${raw//[[:space:]]/}"
+    case "$raw" in
+        262144) return 0 ;;
+        256k) return 0 ;;
+    esac
+    [[ "$1" == "256 k" || "$1" == "256k" ]]
+}
+
+dovecot_quota_tempfail_matches() {
+    [[ "${1,,}" == "yes" ]]
+}
+
+dovecot_userip_conn_matches() {
+    [[ "$1" == "50" ]]
+}
+
+dovecot_lim3_checks_failures() {
+    local conf="${1:-}"
+    local -n _out="$2"
+    _out=()
+
+    if ! doveconf_available; then
+        _out+=("doveconf_missing")
+        return 0
+    fi
+
+    local val
+    val="$(_doveconf_protocol_h "$conf" lmtp quota_full_tempfail 2>/dev/null || true)"
+    dovecot_quota_tempfail_matches "$val" || _out+=("quota_full_tempfail:lmtp")
+
+    val="$(_doveconf_protocol_h "$conf" lda quota_full_tempfail 2>/dev/null || true)"
+    dovecot_quota_tempfail_matches "$val" || _out+=("quota_full_tempfail:lda")
+
+    val="$(_doveconf_protocol_h "$conf" imap mail_max_userip_connections 2>/dev/null || true)"
+    dovecot_userip_conn_matches "$val" || _out+=("mail_max_userip_connections:imap")
+
+    val="$(_doveconf_protocol_h "$conf" pop3 mail_max_userip_connections 2>/dev/null || true)"
+    dovecot_userip_conn_matches "$val" || _out+=("mail_max_userip_connections:pop3")
+
+    val="$(_doveconf_protocol_h "$conf" imap imap_max_line_length 2>/dev/null || true)"
+    dovecot_imap_max_line_matches "$val" || _out+=("imap_max_line_length:imap")
+}
+
+dovecot_lim3_all_effective() {
+    local conf="${1:-}"
+    local -a failures=()
+    dovecot_lim3_checks_failures "$conf" failures
+    [[ ${#failures[@]} -eq 0 ]]
+}
+
+ensure_dovecot_protocol_parameter() {
+    local file="$1" protocol="$2" key="$3" value="$4"
+    local tmpf
+    [[ -f "$file" ]] || return 0
+    grep -Eq "^[[:space:]]*protocol[[:space:]]+${protocol}[[:space:]]*\{" "$file" || return 0
+
+    tmpf="${file}.tmp.$$"
+    if ! awk -v proto="$protocol" -v key="$key" -v val="$value" '
+        BEGIN { in_block = 0; depth = 0; key_found = 0 }
+        {
+            if (in_block == 0 && $0 ~ ("^[[:space:]]*protocol[[:space:]]+" proto "[[:space:]]*\\{")) {
+                in_block = 1
+                depth = 1
+                key_found = 0
+                print
+                next
+            }
+            if (in_block == 1) {
+                if ($0 !~ /^[[:space:]]*#/ && match($0, "^[[:space:]]*" key "[[:space:]]*=")) {
+                    line = $0
+                    sub("^[[:space:]]*" key "[[:space:]]*=[[:space:]]*", "", line)
+                    gsub(/[[:space:]]+$/, "", line)
+                    if (line == val) {
+                        key_found = 1
+                        print
+                        next
+                    }
+                    sub("^[[:space:]]*" key "[[:space:]]*=.*", "  " key " = " val)
+                    key_found = 1
+                    print
+                    next
+                }
+                if ($0 ~ /\{/) depth++
+                if ($0 ~ /\}/) {
+                    if (depth == 1 && !key_found) {
+                        print "  " key " = " val
+                        key_found = 1
+                    }
+                    depth--
+                    if (depth == 0) in_block = 0
+                }
+            }
+            print
+        }
+    ' "$file" >"$tmpf"; then
+        rm -f "$tmpf"
+        return 1
+    fi
+    if ! cat "$tmpf" >"$file"; then
+        rm -f "$tmpf"
+        return 1
+    fi
+    rm -f "$tmpf"
+    return 0
+}
+
+dovecot_conf_d_included() {
+    [[ -f "$DOVECOT_MAIN_CONF" ]] || return 1
+    grep -qE '^[[:space:]]*!include(_try)?[[:space:]]+conf\.d/\*\.conf' "$DOVECOT_MAIN_CONF" \
+        && return 0
+    grep -qF "!include ${DOVECOT_ETC}/conf.d/*.conf" "$DOVECOT_MAIN_CONF" \
+        && return 0
+    grep -qF "!include_try ${DOVECOT_ETC}/conf.d/*.conf" "$DOVECOT_MAIN_CONF"
+}
+
+dovecot_candidate_files_ordered() {
+    local -a candidates=()
+    local path
+    if dovecot_conf_d_included; then
+        candidates+=(
+            "${DOVECOT_ETC}/conf.d/10-mail.conf"
+            "${DOVECOT_ETC}/conf.d/20-imap.conf"
+            "${DOVECOT_ETC}/conf.d/15-lda.conf"
+            "${DOVECOT_ETC}/conf.d/20-lmtp.conf"
+        )
+    fi
+    candidates+=("${DOVECOT_MAIN_CONF}")
+    for path in "${candidates[@]}"; do
+        [[ -f "$path" ]] && echo "$path"
+    done
+}
+
+dovecot_lim3_trial_cleanup_all() {
+    local d
+    for d in "${DOVECOT_LIM3_TRIAL_DIRS[@]}"; do
+        [[ -n "$d" && -d "$d" ]] && rm -rf "$d"
+    done
+    DOVECOT_LIM3_TRIAL_DIRS=()
+}
+
+dovecot_lim3_trial_on_exit() {
+    dovecot_lim3_trial_cleanup_all
+}
+
+dovecot_lim3_trial_on_int() {
+    dovecot_lim3_trial_cleanup_all
+    exit 130
+}
+
+dovecot_lim3_trial_on_term() {
+    dovecot_lim3_trial_cleanup_all
+    exit 143
+}
+
+dovecot_lim3_trial_arm_trap() {
+    if [[ "$DOVECOT_LIM3_TRIAL_TRAP_SET" -eq 0 ]]; then
+        trap 'dovecot_lim3_trial_on_exit' EXIT
+        trap 'dovecot_lim3_trial_on_int' INT
+        trap 'dovecot_lim3_trial_on_term' TERM
+        DOVECOT_LIM3_TRIAL_TRAP_SET=1
+    fi
+}
+
+dovecot_lim3_trial_disarm_trap() {
+    if [[ "$DOVECOT_LIM3_TRIAL_TRAP_SET" -eq 1 ]]; then
+        trap - EXIT INT TERM
+        DOVECOT_LIM3_TRIAL_TRAP_SET=0
+    fi
+}
+
+dovecot_lim3_trial_register() {
+    local td="$1"
+    DOVECOT_LIM3_TRIAL_DIRS+=("$td")
+}
+
+dovecot_lim3_trial_unregister() {
+    local td="$1" d
+    rm -rf "$td"
+    local -a kept=()
+    for d in "${DOVECOT_LIM3_TRIAL_DIRS[@]}"; do
+        [[ "$d" == "$td" ]] && continue
+        kept+=("$d")
+    done
+    DOVECOT_LIM3_TRIAL_DIRS=("${kept[@]}")
+}
+
+dovecot_abs_to_trial_path() {
+    local trial_base="$1"
+    local abs="$2"
+    local rel="${abs#${DOVECOT_ETC}/}"
+    printf '%s/%s' "$trial_base" "$rel"
+}
+
+dovecot_mutate_candidate_file() {
+    local target="$1"
+    local base
+    base="$(basename "$target")"
+
+    if is_configure_limits_backup_path "$target"; then
+        return 1
+    fi
+
+    case "$base" in
+        10-mail.conf)
+            dovecot_set_param "$target" "mail_max_userip_connections" "$DOVECOT_MAX_USERIP_CONN"
+            ;;
+        20-imap.conf)
+            dovecot_set_param "$target" "imap_max_line_length" "$DOVECOT_IMAP_MAX_LINE"
+            ;;
+        15-lda.conf)
+            dovecot_set_param "$target" "quota_full_tempfail" "yes"
+            ensure_dovecot_protocol_parameter "$target" lda quota_full_tempfail yes
+            ;;
+        20-lmtp.conf)
+            ensure_dovecot_protocol_parameter "$target" lmtp quota_full_tempfail yes
+            dovecot_set_param "$target" "quota_full_tempfail" "yes"
+            ;;
+        dovecot.conf)
+            dovecot_set_param "$target" "quota_full_tempfail" "yes"
+            dovecot_set_param "$target" "imap_max_line_length" "$DOVECOT_IMAP_MAX_LINE"
+            ensure_dovecot_protocol_parameter "$target" imap mail_max_userip_connections "$DOVECOT_MAX_USERIP_CONN"
+            ensure_dovecot_protocol_parameter "$target" pop3 mail_max_userip_connections "$DOVECOT_MAX_USERIP_CONN"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+    return 0
+}
+
+dovecot_trial_tree_new() {
+    local td
+    DOVECOT_LIM3_TRIAL_LAST=""
+    td="$(mktemp -d "${TMPDIR:-/tmp}/dovecot-lim3-trial.XXXXXX")" || return 1
+    chmod 0700 "$td"
+    cp -a "${DOVECOT_ETC}/." "$td/" || {
+        rm -rf "$td"
+        return 1
+    }
+    dovecot_lim3_trial_register "$td"
+    DOVECOT_LIM3_TRIAL_LAST="$td"
+    return 0
+}
+
+dovecot_lim3_trial_failures_for_chosen_only() {
+    local -n _chosen="$1"
+    local -n _fail_out="$2"
+    local trial conf_path chosen rel_trial
+    [[ ${#_chosen[@]} -eq 0 ]] && return 1
+    _fail_out=()
+    if ! dovecot_trial_tree_new; then
+        return 1
+    fi
+    trial="$DOVECOT_LIM3_TRIAL_LAST"
+    for chosen in "${_chosen[@]}"; do
+        rel_trial="$(dovecot_abs_to_trial_path "$trial" "$chosen")"
+        dovecot_mutate_candidate_file "$rel_trial" || true
+    done
+    conf_path="${trial}/dovecot.conf"
+    dovecot_lim3_checks_failures "$conf_path" _fail_out
+    dovecot_lim3_trial_unregister "$trial"
+    return 0
+}
+
+_dovecot_configure_lim3_effective_worker() {
+    local -a chosen_files=()
+    local trial chosen conf_path candidate rel_trial guard=0 found_candidate=0
+    local -A chosen_set=()
+    local -a failures=()
+    local -a round_failures=()
+    local -a baseline_trial_failures=()
+    local -a trial_failures=()
+
+    while [[ "$guard" -lt 20 ]]; do
+        guard=$((guard + 1))
+        round_failures=()
+        dovecot_lim3_checks_failures "" failures
+        round_failures=("${failures[@]}")
+        [[ ${#failures[@]} -eq 0 ]] && return 0
+
+        baseline_trial_failures=("${round_failures[@]}")
+        if dovecot_lim3_trial_failures_for_chosen_only chosen_files baseline_trial_failures; then
+            :
+        fi
+
+        found_candidate=0
+        while IFS= read -r candidate; do
+            [[ -n "$candidate" ]] || continue
+            is_configure_limits_backup_path "$candidate" && continue
+            [[ -n "${chosen_set[$candidate]+x}" ]] && continue
+
+            if ! dovecot_trial_tree_new; then
+                log_error "Failed to create trial Dovecot config tree"
+                return 1
+            fi
+            trial="$DOVECOT_LIM3_TRIAL_LAST"
+
+            for chosen in "${chosen_files[@]}"; do
+                rel_trial="$(dovecot_abs_to_trial_path "$trial" "$chosen")"
+                dovecot_mutate_candidate_file "$rel_trial" || true
+            done
+            rel_trial="$(dovecot_abs_to_trial_path "$trial" "$candidate")"
+            if ! dovecot_mutate_candidate_file "$rel_trial"; then
+                dovecot_lim3_trial_unregister "$trial"
+                continue
+            fi
+
+            conf_path="${trial}/dovecot.conf"
+            [[ -f "$conf_path" ]] || conf_path="$candidate"
+
+            trial_failures=()
+            if dovecot_lim3_all_effective "$conf_path"; then
+                chosen_files+=("$candidate")
+                chosen_set["$candidate"]=1
+                found_candidate=1
+                dovecot_lim3_trial_unregister "$trial"
+                break
+            fi
+
+            dovecot_lim3_checks_failures "$conf_path" trial_failures
+            if [[ ${#trial_failures[@]} -lt ${#baseline_trial_failures[@]} ]]; then
+                chosen_files+=("$candidate")
+                chosen_set["$candidate"]=1
+                found_candidate=1
+                dovecot_lim3_trial_unregister "$trial"
+                break
+            fi
+
+            dovecot_lim3_trial_unregister "$trial"
+        done < <(dovecot_candidate_files_ordered)
+
+        if [[ "$found_candidate" -eq 0 ]]; then
+            if [[ ${#chosen_files[@]} -gt 0 ]]; then
+                if ! dovecot_trial_tree_new; then
+                    log_error "Failed to create trial Dovecot config tree"
+                    return 1
+                fi
+                trial="$DOVECOT_LIM3_TRIAL_LAST"
+                for chosen in "${chosen_files[@]}"; do
+                    rel_trial="$(dovecot_abs_to_trial_path "$trial" "$chosen")"
+                    dovecot_mutate_candidate_file "$rel_trial" || true
+                done
+                conf_path="${trial}/dovecot.conf"
+                if dovecot_lim3_all_effective "$conf_path"; then
+                    dovecot_lim3_trial_unregister "$trial"
+                    break
+                fi
+                dovecot_lim3_trial_unregister "$trial"
+            fi
+            if [[ ${#chosen_files[@]} -eq 0 ]]; then
+                log_error "Could not find a Dovecot config file that makes LIM-3 settings effective (trial doveconf): ${failures[*]}"
+            else
+                log_error "Dovecot LIM-3 limits still not effective after trial writes: ${failures[*]}"
+            fi
+            return 1
+        fi
+
+        if ! dovecot_trial_tree_new; then
+            log_error "Failed to create trial Dovecot config tree"
+            return 1
+        fi
+        trial="$DOVECOT_LIM3_TRIAL_LAST"
+        for chosen in "${chosen_files[@]}"; do
+            rel_trial="$(dovecot_abs_to_trial_path "$trial" "$chosen")"
+            dovecot_mutate_candidate_file "$rel_trial" || true
+        done
+        conf_path="${trial}/dovecot.conf"
+        if dovecot_lim3_all_effective "$conf_path"; then
+            dovecot_lim3_trial_unregister "$trial"
+            break
+        fi
+        dovecot_lim3_trial_unregister "$trial"
+    done
+
+    if [[ "$guard" -ge 20 ]]; then
+        log_error "Dovecot LIM-3 trial search exceeded iteration limit"
+        return 1
+    fi
+
+    for chosen in "${chosen_files[@]}"; do
+        backup_file "$chosen"
+        dovecot_mutate_candidate_file "$chosen"
+    done
+
+    if ! dovecot_lim3_all_effective ""; then
+        dovecot_lim3_checks_failures "" failures
+        log_error "Dovecot LIM-3 effective verification failed after write: ${failures[*]}"
+        log_error "Check doveconf -h -f protocol=lmtp quota_full_tempfail and related LIM-3 keys"
+        return 1
+    fi
+
+    log_info "Dovecot LIM-3 limits applied and verified effective (doveconf)"
+    return 0
+}
+
+dovecot_configure_lim3_effective() {
+    local _worker_rc=0
+
+    if ! doveconf_available; then
+        log_error "doveconf not found — cannot verify effective Dovecot limits (LIM-3)"
+        return 1
+    fi
+
+    if dovecot_lim3_all_effective ""; then
+        log_info "Dovecot LIM-3 limits already effective (doveconf); config files unchanged"
+        return 0
+    fi
+
+    dovecot_lim3_trial_arm_trap
+    _dovecot_configure_lim3_effective_worker || _worker_rc=$?
+    dovecot_lim3_trial_cleanup_all
+    dovecot_lim3_trial_disarm_trap
+    return "$_worker_rc"
+}
+
+_dovecot_syntax_check() {
+    local errf
+    errf="$(mktemp)"
+    if dovecot -n 2>"$errf"; then
+        rm -f "$errf"
+        return 0
+    fi
+    log_error "Dovecot syntax ERROR"
+    if [[ -s "$errf" ]]; then
+        while IFS= read -r line; do
+            log_error "$line"
+        done <"$errf"
+    fi
+    rm -f "$errf"
+    return 1
+}
+
 # Для MariaDB — вставка под [mysqld]
 update_mysqld_param() {
     local file="$1" key="$2" value="$3"
@@ -345,6 +811,7 @@ check_readable() {
 
 check_bin postconf
 check_bin dovecot
+check_bin doveconf
 check_bin mysql
 check_bin nginx
 
@@ -409,51 +876,25 @@ fi
 echo
 log_info "=== BLOCK 2: DOVECOT ==="
 
-DOVECOT_MAIL_CONF=""
-DOVECOT_IMAP_CONF=""
-
-if [[ -f /etc/dovecot/conf.d/10-mail.conf ]]; then
-    DOVECOT_MAIL_CONF="/etc/dovecot/conf.d/10-mail.conf"
-fi
-
-if [[ -f /etc/dovecot/conf.d/20-imap.conf ]]; then
-    DOVECOT_IMAP_CONF="/etc/dovecot/conf.d/20-imap.conf"
-fi
-
-# Fallback — монолитный конфиг
-if [[ -z "$DOVECOT_MAIL_CONF" && -z "$DOVECOT_IMAP_CONF" ]]; then
-    if [[ -f /etc/dovecot/dovecot.conf ]]; then
-        DOVECOT_MAIL_CONF="/etc/dovecot/dovecot.conf"
-        DOVECOT_IMAP_CONF="/etc/dovecot/dovecot.conf"
-    fi
-fi
-
-if [[ -n "$DOVECOT_MAIL_CONF" ]]; then
-    backup_file "$DOVECOT_MAIL_CONF"
-    dovecot_set_param "$DOVECOT_MAIL_CONF" "mail_max_userip_connections" "$DOVECOT_MAX_USERIP_CONN"
-
-    if [[ -n "$DOVECOT_IMAP_CONF" && "$DOVECOT_IMAP_CONF" != "$DOVECOT_MAIL_CONF" ]]; then
-        backup_file "$DOVECOT_IMAP_CONF"
-    fi
-    dovecot_set_param "${DOVECOT_IMAP_CONF:-$DOVECOT_MAIL_CONF}" "imap_max_line_length" "$DOVECOT_IMAP_MAX_LINE"
-
-    if [[ -f /etc/dovecot/conf.d/15-lda.conf ]]; then
-        backup_file /etc/dovecot/conf.d/15-lda.conf
-        dovecot_set_param /etc/dovecot/conf.d/15-lda.conf "quota_full_tempfail" "yes"
-    fi
-
-    if dovecot -n >/dev/null 2>&1; then
-        log_info "Dovecot syntax OK"
-        DOVECOT_OK=true
-        CHANGE_STATUS["Dovecot"]="UPDATED"
-    else
-        log_error "Dovecot syntax ERROR"
-        DOVECOT_OK=false
-        CHANGE_STATUS["Dovecot"]="ERROR"
-    fi
-else
+if [[ ! -d "$DOVECOT_ETC" || ! -f "$DOVECOT_MAIN_CONF" ]]; then
     DOVECOT_OK=false
     CHANGE_STATUS["Dovecot"]="CONFIG NOT FOUND"
+    log_error "Dovecot config tree not found under ${DOVECOT_ETC}"
+else
+    if dovecot_configure_lim3_effective; then
+        if _dovecot_syntax_check; then
+            log_info "Dovecot syntax OK"
+            DOVECOT_OK=true
+            CHANGE_STATUS["Dovecot"]="UPDATED"
+        else
+            DOVECOT_OK=false
+            CHANGE_STATUS["Dovecot"]="ERROR"
+        fi
+    else
+        DOVECOT_OK=false
+        CHANGE_STATUS["Dovecot"]="ERROR"
+        _dovecot_syntax_check || true
+    fi
 fi
 
 # =============================================================================
