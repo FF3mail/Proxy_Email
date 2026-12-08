@@ -35,9 +35,9 @@ done
 [[ $# -eq 1 ]] || usage
 KEY="$1"
 
-if [[ -n "$CONF" && "$CONF" == *dovecot-lim3-trial.* ]]; then
-    sleep 2
-    sleep 2
+if [[ -n "${DELTA_TEST_DOVECONF_TRIAL_SLEEP:-0}" && "${DELTA_TEST_DOVECONF_TRIAL_SLEEP:-0}" != 0 \
+    && -n "$CONF" && "$CONF" == *dovecot-lim3-trial.* ]]; then
+    sleep "$DELTA_TEST_DOVECONF_TRIAL_SLEEP"
 fi
 
 if [[ -z "$CONF" ]]; then
