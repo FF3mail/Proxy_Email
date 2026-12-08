@@ -366,10 +366,12 @@ dovecot_lim3_all_effective() {
 
 ensure_dovecot_protocol_parameter() {
     local file="$1" protocol="$2" key="$3" value="$4"
+    local tmpf
     [[ -f "$file" ]] || return 0
     grep -Eq "^[[:space:]]*protocol[[:space:]]+${protocol}[[:space:]]*\{" "$file" || return 0
 
-    awk -v proto="$protocol" -v key="$key" -v val="$value" '
+    tmpf="${file}.tmp.$$"
+    if ! awk -v proto="$protocol" -v key="$key" -v val="$value" '
         BEGIN { in_block = 0; depth = 0; key_found = 0 }
         {
             if (in_block == 0 && $0 ~ ("^[[:space:]]*protocol[[:space:]]+" proto "[[:space:]]*\\{")) {
@@ -406,7 +408,16 @@ ensure_dovecot_protocol_parameter() {
             }
             print
         }
-    ' "$file" > "${file}.tmp.$$" && mv "${file}.tmp.$$" "$file"
+    ' "$file" >"$tmpf"; then
+        rm -f "$tmpf"
+        return 1
+    fi
+    if ! cat "$tmpf" >"$file"; then
+        rm -f "$tmpf"
+        return 1
+    fi
+    rm -f "$tmpf"
+    return 0
 }
 
 dovecot_conf_d_included() {
