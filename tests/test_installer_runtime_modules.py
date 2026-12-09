@@ -24,6 +24,29 @@ def _installer_body_without_entrypoint(installer: str) -> str:
         raise AssertionError("installer entrypoint guard not found")
     return installer[:idx]
 
+
+def _run_bash_runner_script(
+    runner: str,
+    *,
+    cwd: Path,
+    env: dict[str, str],
+) -> subprocess.CompletedProcess[str]:
+    """Execute installer stub via a script file (avoids MAX_ARG_STRLEN on bash -c)."""
+    script_path = cwd / ".delta-bash-runner.sh"
+    script_path.write_text(runner, encoding="utf-8")
+    script_path.chmod(0o755)
+    try:
+        return subprocess.run(
+            ["bash", str(script_path)],
+            cwd=cwd,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+    finally:
+        script_path.unlink(missing_ok=True)
+
 _ARRAY_RE = re.compile(
     r"(?m)^(?P<name>[A-Z_]+)=\(\n(?P<body>.*?)\n\)",
     re.S,
@@ -264,13 +287,10 @@ class StagedDaemonInstallTests(unittest.TestCase):
             env = os.environ.copy()
             env["PATH"] = str(stub) + os.pathsep + env.get("PATH", "")
             env.pop("PYTHONPATH", None)
-            completed = subprocess.run(
-                ["bash", "-c", runner],
-                cwd=ROOT,
+            completed = _run_bash_runner_script(
+                runner,
+                cwd=ROOT,  # pragma: allowlist secret
                 env=env,
-                text=True,
-                capture_output=True,
-                check=False,
             )
             self.assertEqual(
                 completed.returncode,
@@ -345,13 +365,10 @@ class StagedDaemonInstallTests(unittest.TestCase):
             listing = Path(tmp) / "required-files.txt"
             env = os.environ.copy()
             env["VALIDATION_LIST"] = str(listing)
-            completed = subprocess.run(
-                ["bash", "-c", runner],
-                cwd=ROOT,
+            completed = _run_bash_runner_script(
+                runner,
+                cwd=ROOT,  # pragma: allowlist secret
                 env=env,
-                text=True,
-                capture_output=True,
-                check=False,
             )
             self.assertEqual(
                 completed.returncode,

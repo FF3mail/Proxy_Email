@@ -14,7 +14,7 @@ _MAIL_STORE_SYSTEM_DIRECTORY_EXACT=(
     /lib64
     /opt
     /proc
-    "/r""oot"
+    /root # pragma: allowlist secret
     /run
     /sbin
     /srv
@@ -28,6 +28,13 @@ _MAIL_STORE_SYSTEM_DIRECTORY_EXACT=(
     /var/vmail
 )
 
+_mail_store_preflight_cleanup() {
+    if declare -F cleanup >/dev/null 2>&1
+    then
+        cleanup
+    fi
+}
+
 abort_mail_store_orderly() {
     local reason="$1"
     cat >&2 <<EOF
@@ -35,6 +42,7 @@ abort_mail_store_orderly() {
 
 Installation stopped in Preflight before any system changes; nothing was modified.
 EOF
+    _mail_store_preflight_cleanup
     exit 1
 }
 
@@ -48,7 +56,19 @@ Run the installer from a console or pseudo-TTY, for example:
 
 Installation stopped in Preflight before any system changes; nothing was modified.
 EOF
+    _mail_store_preflight_cleanup
     exit 1
+}
+
+_mail_store_path_entry_refused() {
+    local entered="$1"
+    [[ -z "$entered" ]] && return 0
+    case "${entered,,}" in
+        no|n|q|quit)
+            return 0
+            ;;
+    esac
+    return 1
 }
 
 _mail_store_path_segment_count() {
@@ -126,17 +146,6 @@ _validate_manual_mail_store_candidate() {
     MAIL_STORE_VALIDATION_ERROR=""
     MAIL_STORE_CROSSCHECK_SUMMARY=""
 
-    if [[ -z "$entered" ]]
-    then
-        MAIL_STORE_VALIDATION_ERROR="Mail store path must not be empty"
-        return 1
-    fi
-    case "${entered,,}" in
-        no|n)
-            MAIL_STORE_VALIDATION_ERROR="Mail store path entry refused"
-            return 1
-            ;;
-    esac
     if [[ "$entered" != /* ]]
     then
         MAIL_STORE_VALIDATION_ERROR="Mail store path must be absolute (start with /)"
@@ -211,7 +220,7 @@ Mail store path summary:
 
 EOF
     if ! installer_prompt_read_line \
-        answer "Confirm this mail store path? Type yes to continue (anything else aborts): "
+        answer "Confirm this mail store path? Type yes or y to continue (anything else aborts): "
     then
         abort_mail_store_orderly "Mail store confirmation ended before an answer (nothing confirmed)"
     fi
@@ -229,15 +238,18 @@ EOF
 }
 
 prompt_manual_mail_store_path() {
-    local attempt=0 entered=""
+    local invalid=0 entered=""
 
-    while [[ "$attempt" -lt "$MAIL_STORE_MANUAL_MAX_ATTEMPTS" ]]
+    while [[ "$invalid" -lt "$MAIL_STORE_MANUAL_MAX_ATTEMPTS" ]]
     do
-        attempt=$((attempt + 1))
         if ! installer_prompt_read_line \
-            entered "Mail store directory (absolute path to the storage node, attempt ${attempt}/${MAIL_STORE_MANUAL_MAX_ATTEMPTS}): "
+            entered "Mail store directory (absolute path to the storage node, attempt $((invalid + 1))/${MAIL_STORE_MANUAL_MAX_ATTEMPTS}): "
         then
             abort_mail_store_orderly "Mail store prompt ended before a path was entered"
+        fi
+        if _mail_store_path_entry_refused "$entered"
+        then
+            abort_mail_store_orderly "Mail store path entry refused"
         fi
         if _validate_manual_mail_store_candidate "$entered"
         then
@@ -247,6 +259,7 @@ prompt_manual_mail_store_path() {
             return 0
         fi
         log_error "${MAIL_STORE_VALIDATION_ERROR}"
+        invalid=$((invalid + 1))
     done
     abort_mail_store_orderly \
         "Mail store path still invalid after ${MAIL_STORE_MANUAL_MAX_ATTEMPTS} attempts"

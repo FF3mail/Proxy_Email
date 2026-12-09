@@ -34,6 +34,14 @@ def _named_function_body(text: str, name: str) -> str:
     return found.group("body")
 
 
+def _named_function_definition(text: str, name: str) -> str:
+    pattern = rf"(?m)^(?P<def>{re.escape(name)}\(\) \{{.*?\n\}})"
+    found = re.search(pattern, text, re.S)
+    if not found:
+        raise AssertionError(f"function {name} not found")
+    return found.group("def")
+
+
 def _installer_tty_prompt_stubs(*, force_tty: str) -> str:
     return textwrap.dedent(
         f"""\
@@ -61,6 +69,7 @@ def _mutated_preflight_text(
     *,
     preflight_source: str | None = None,
     omit_system_dir_check: bool = False,
+    omit_resolved_system_dir_check: bool = False,
     omit_ownership_check: bool = False,
 ) -> str:
     pre_src = preflight_source if preflight_source is not None else MAIL_STORE_PREFLIGHT.read_text(
@@ -78,6 +87,14 @@ def _mutated_preflight_text(
             "        MAIL_STORE_VALIDATION_ERROR=\"$(mail_store_system_directory_reject_message \"$resolved\")\"\n"
             "        return 1\n    fi\n",
             "",
+        )
+    if omit_resolved_system_dir_check:
+        pre_src = pre_src.replace(
+            "    if is_mail_store_system_directory \"$resolved\"\n    then\n"
+            "        MAIL_STORE_VALIDATION_ERROR=\"$(mail_store_system_directory_reject_message \"$resolved\")\"\n"
+            "        return 1\n    fi\n",
+            "",
+            1,
         )
     if omit_ownership_check:
         pre_src = pre_src.replace(
@@ -116,7 +133,22 @@ def _extract_preflight_snippet(
         + str(MAIL_STORE_PATH_PY.resolve())
         + '}"',
         "MAIL_STORE_MANUAL_MAX_ATTEMPTS=3",
-        "register_tmpfile() { :; }",
+        "TMP_FILES=()",
+        "_CLEANUP_DONE=0",
+        'register_tmpfile() { TMP_FILES+=("$1"); }',
+        textwrap.dedent(
+            """\
+            cleanup() {
+              if [[ "${_CLEANUP_DONE}" -eq 1 ]]; then return 0; fi
+              _CLEANUP_DONE=1
+              local f
+              for f in "${TMP_FILES[@]}"; do
+                [[ -n "$f" && -f "$f" ]] && rm -f "$f"
+              done
+            }
+            trap cleanup EXIT
+            """
+        ),
         'log_info() { echo "[INFO] $*"; }',
         'log_warn() { echo "[WARN] $*" >&2; }',
         'log_error() { echo "[ERROR] $*" >&2; }',
@@ -139,6 +171,7 @@ class PreflightHarness:
         force_tty: str = "0",
         preflight_source: str | None = None,
         omit_system_dir_check: bool = False,
+        omit_resolved_system_dir_check: bool = False,
         omit_ownership_check: bool = False,
         extra_preamble: str = "",
     ) -> None:
@@ -155,12 +188,18 @@ class PreflightHarness:
         self.chmod_log = self.workdir / "chmod.log"
         self._write_stubs()
         preflight_path: str | None = None
-        if preflight_source or omit_system_dir_check or omit_ownership_check:
+        if (
+            preflight_source
+            or omit_system_dir_check
+            or omit_resolved_system_dir_check
+            or omit_ownership_check
+        ):
             override = self.workdir / "mail-store-preflight-override.sh"
             override.write_text(
                 _mutated_preflight_text(
                     preflight_source=preflight_source,
                     omit_system_dir_check=omit_system_dir_check,
+                    omit_resolved_system_dir_check=omit_resolved_system_dir_check,
                     omit_ownership_check=omit_ownership_check,
                 ),
                 encoding="utf-8",
@@ -536,7 +575,7 @@ class Issue255MailStorePreflightTests(unittest.TestCase):
             )
             combined = proc.stderr + proc.stdout
             self.assertIn("cross-check unavailable", combined.lower())
-            self.assertIn("Type yes to continue", combined)
+            self.assertIn("Type yes or y to continue", combined)
         finally:
             h.close()
 
@@ -581,8 +620,6 @@ class Issue255MailStorePreflightTests(unittest.TestCase):
             store = h.workdir / "var" / "vmail" / "vmail1"
             h._write_stat_meta(store, "vmail:vmail", "700")
             conf = h.config_dir / "mail-store.conf"
-            conf.write_text("[mail]\nmail_store_path = /" + str(store.relative_to(h.workdir)) + "\n", encoding="utf-8")
-            # Fix path to use workdir prefix
             conf.write_text(
                 f"[mail]\nmail_store_path = {store.resolve()}\n",
                 encoding="utf-8",
@@ -611,20 +648,223 @@ class Issue255MailStorePreflightTests(unittest.TestCase):
         finally:
             h.close()
 
-    def test_mutation_guard_chmod_before_prompt_fails(self) -> None:
-        pre_src = MAIL_STORE_PREFLIGHT.read_text(encoding="utf-8")
-        pre_src = _mutated_preflight_text().replace(
-            "preflight_resolve_mail_store() {",
-            'preflight_resolve_mail_store() {\n    echo "MUTATION preflight_early" >> "${MUTATION_LOG}"\n',
-            1,
-        )
-        h = PreflightHarness(preflight_source=pre_src, force_tty="0")
+    def test_path_prompt_empty_aborts_at_once(self) -> None:
+        h = PreflightHarness(force_tty="1")
         try:
             h.write_map()
-            h.run_script("preflight_resolve_mail_store\n", env={"MYSQL_STUB_DETECT_FAIL": "1"}, expect_rc=1)
-            self.assertNotEqual(h.mutation_lines(), [])
+            script = _queue_prompts("") + "preflight_resolve_mail_store\n"
+            proc = h.run_script(script, env={"MYSQL_STUB_DETECT_FAIL": "1"}, expect_rc=1)
+            combined = proc.stderr + proc.stdout
+            self.assertIn("entry refused", combined.lower())
+            self.assertNotIn("3 attempts", combined.lower())
+            self.assertEqual(h.mutation_lines(), [])
         finally:
             h.close()
+
+    def test_path_prompt_no_aborts_at_once(self) -> None:
+        h = PreflightHarness(force_tty="1")
+        try:
+            h.write_map()
+            script = _queue_prompts("no") + "preflight_resolve_mail_store\n"
+            proc = h.run_script(script, env={"MYSQL_STUB_DETECT_FAIL": "1"}, expect_rc=1)
+            combined = proc.stderr + proc.stdout
+            self.assertIn("entry refused", combined.lower())
+            self.assertNotIn("3 attempts", combined.lower())
+            self.assertEqual(h.mutation_lines(), [])
+        finally:
+            h.close()
+
+    def test_manual_rejected_symlink_to_system_directory(self) -> None:
+        var_path = Path("/var")
+        if not var_path.is_dir():
+            self.skipTest("/var not present on this host")
+        h = PreflightHarness(force_tty="1")
+        try:
+            h.write_map()
+            link = h.workdir / "srv" / "mail" / "link"
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(var_path)
+            script = _queue_prompts(str(link), "a", "b") + "preflight_resolve_mail_store\n"
+            proc = h.run_script(script, env={"MYSQL_STUB_DETECT_FAIL": "1"}, expect_rc=1)
+            combined = proc.stderr + proc.stdout
+            self.assertIn("system directory", combined.lower())
+            self.assertEqual(h.mutation_lines(), [])
+        finally:
+            h.close()
+
+    def test_confirmation_wrong_word_aborts(self) -> None:
+        h = PreflightHarness(force_tty="1")
+        try:
+            h.write_map()
+            store = h.workdir / "var" / "vmail" / "vmail1"
+            h._write_stat_meta(store, "vmail:vmail", "700")
+            script = _queue_prompts(str(store.resolve()), "REPLACE-KEY") + "preflight_resolve_mail_store\n"
+            proc = h.run_script(script, env={"MYSQL_STUB_DETECT_FAIL": "1"}, expect_rc=1)
+            self.assertIn("not confirmed", (proc.stderr + proc.stdout).lower())
+            self.assertEqual(h.mutation_lines(), [])
+        finally:
+            h.close()
+
+    def test_abort_orderly_removes_registered_temp_file(self) -> None:
+        h = PreflightHarness(force_tty="1")
+        try:
+            leak_record = h.workdir / "leak-path.txt"
+            script = textwrap.dedent(
+                f"""
+                leak="$(mktemp)"
+                register_tmpfile "$leak"
+                echo x > "$leak"
+                printf '%s' "$leak" > "{leak_record}"
+                abort_mail_store_orderly "synthetic abort for registered temp cleanup"
+                """
+            )
+            h.run_script(script, expect_rc=1)
+            leak_path = leak_record.read_text(encoding="utf-8").strip()
+            self.assertFalse(Path(leak_path).exists(), f"temp file still present: {leak_path}")
+        finally:
+            h.close()
+
+    def test_phase_preflight_resolves_mail_store_before_panel_readiness(self) -> None:
+        body = _named_function_body(INSTALLER.read_text(encoding="utf-8"), "phase_preflight")
+        ask_pip = body.index("ask_pip_mirror")
+        resolve = body.index("preflight_resolve_mail_store")
+        panel = body.index("preflight_panel_master_readiness")
+        self.assertLess(ask_pip, resolve, body)
+        self.assertLess(resolve, panel, body)
+        later_calls = [
+            name
+            for name in re.findall(r"\n\s+([a-z_][a-z0-9_]*)\s*$", body, re.M)
+            if name.startswith("phase_")
+        ]
+        self.assertEqual(later_calls, [], f"unexpected phase_* calls inside phase_preflight: {later_calls}")
+
+    def test_harden_maildir_skips_detect_when_dirs_preset(self) -> None:
+        h = PreflightHarness()
+        try:
+            detect_log = h.workdir / "detect-calls.log"
+            installer_text = INSTALLER.read_text(encoding="utf-8")
+            harden_def = _named_function_definition(installer_text, "harden_maildir_permissions")
+            store = h.workdir / "var" / "vmail" / "vmail1"
+            h._write_stat_meta(store, "vmail:vmail", "700")
+            script = textwrap.dedent(
+                f"""
+                detect_mail_store_directories() {{
+                  echo called >> "{detect_log}"
+                  return 0
+                }}
+                verify_mail_store_ownership_before_harden() {{ :; }}
+                {harden_def}
+                DETECTED_MAIL_STORE_DIRS=("{store.resolve()}")
+                harden_maildir_permissions
+                printf 'DETECT_CALLS:%s\\n' "$(wc -l < "{detect_log}" 2>/dev/null || echo 0)"
+                """
+            )
+            proc = h.run_script(script, expect_rc=0)
+            self.assertIn("DETECT_CALLS:0", proc.stdout)
+            detect_log.unlink(missing_ok=True)
+            script_empty = textwrap.dedent(
+                f"""
+                detect_mail_store_directories() {{
+                  echo called >> "{detect_log}"
+                  DETECTED_MAIL_STORE_DIRS=("{store.resolve()}")
+                  return 0
+                }}
+                verify_mail_store_ownership_before_harden() {{ :; }}
+                {harden_def}
+                DETECTED_MAIL_STORE_DIRS=()
+                harden_maildir_permissions
+                printf 'DETECT_CALLS:%s\\n' "$(wc -l < "{detect_log}" 2>/dev/null || echo 0)"
+                """
+            )
+            proc2 = h.run_script(script_empty, expect_rc=0)
+            self.assertIn("DETECT_CALLS:1", proc2.stdout)
+        finally:
+            h.close()
+
+    def test_mutation_guard_chmod_before_prompt_fails(self) -> None:
+        pre_src = MAIL_STORE_PREFLIGHT.read_text(encoding="utf-8")
+        pre_src = pre_src.replace(
+            "preflight_resolve_mail_store() {",
+            'preflight_resolve_mail_store() {\n'
+            '    echo "MUTATION early-chmod" >> "${MUTATION_LOG}"\n',
+            1,
+        )
+        h = PreflightHarness(preflight_source=pre_src, force_tty="1")
+        try:
+            h.write_map()
+            store = h.workdir / "var" / "vmail" / "vmail1"
+            h._write_stat_meta(store, "vmail:vmail", "700")
+            script = _queue_prompts(str(store.resolve()), "yes") + "preflight_resolve_mail_store\n"
+            proc = h.run_script(script, env={"MYSQL_STUB_DETECT_FAIL": "1"}, expect_rc=0)
+            self.assertIn(str(store), proc.stdout)
+            self.assertNotEqual(
+                h.mutation_lines(),
+                [],
+                "chmod before prompt must be recorded so success-path mutation guards fail",
+            )
+        finally:
+            h.close()
+
+    def test_mutation_guard_no_mutation_on_success_path(self) -> None:
+        """Preflight success must leave MUTATION_LOG empty (guard for test_mutation_guard_chmod)."""
+        h = PreflightHarness(force_tty="1")
+        try:
+            h.write_map()
+            store = h.workdir / "var" / "vmail" / "vmail1"
+            h._write_stat_meta(store, "vmail:vmail", "700")
+            script = _queue_prompts(str(store.resolve()), "yes") + "preflight_resolve_mail_store\n"
+            h.run_script(script, env={"MYSQL_STUB_DETECT_FAIL": "1"}, expect_rc=0)
+            self.assertEqual(h.mutation_lines(), [])
+        finally:
+            h.close()
+
+    def test_mutation_refusal_as_invalid_path_breaks_empty_abort(self) -> None:
+        pre_src = MAIL_STORE_PREFLIGHT.read_text(encoding="utf-8")
+        pre_src = pre_src.replace(
+            "        if _mail_store_path_entry_refused \"$entered\"\n        then\n"
+            "            abort_mail_store_orderly \"Mail store path entry refused\"\n        fi\n",
+            "",
+        )
+        h = PreflightHarness(preflight_source=pre_src, force_tty="1")
+        try:
+            h.write_map()
+            script = _queue_prompts("", "a", "b") + "preflight_resolve_mail_store\n"
+            proc = h.run_script(script, env={"MYSQL_STUB_DETECT_FAIL": "1"}, expect_rc=1)
+            combined = proc.stderr + proc.stdout
+            self.assertNotIn("entry refused", combined.lower())
+            self.assertIn("absolute", combined.lower())
+        finally:
+            h.close()
+
+    def test_mutation_without_resolved_system_check_breaks_symlink_test(self) -> None:
+        var_path = Path("/var")
+        if not var_path.is_dir():
+            self.skipTest("/var not present on this host")
+        h_full = PreflightHarness(force_tty="1")
+        try:
+            h_full.write_map()
+            link = h_full.workdir / "srv" / "mail" / "link"
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(var_path)
+            script = _queue_prompts(str(link), "a", "b") + "preflight_resolve_mail_store\n"
+            proc_full = h_full.run_script(script, env={"MYSQL_STUB_DETECT_FAIL": "1"}, expect_rc=1)
+            self.assertIn("system directory", (proc_full.stderr + proc_full.stdout).lower())
+        finally:
+            h_full.close()
+
+        h_mut = PreflightHarness(force_tty="1", omit_resolved_system_dir_check=True)
+        try:
+            h_mut.write_map()
+            link = h_mut.workdir / "srv" / "mail" / "link"
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(var_path)
+            script = _queue_prompts(str(link), "a", "b") + "preflight_resolve_mail_store\n"
+            proc_mut = h_mut.run_script(script, env={"MYSQL_STUB_DETECT_FAIL": "1"}, expect_rc=1)
+            combined = proc_mut.stderr + proc_mut.stdout
+            self.assertIn("ownership", combined.lower())
+            self.assertNotIn("refusing system directory as mail store: /var", combined.lower())
+        finally:
+            h_mut.close()
 
     def test_mutation_guard_without_system_dir_accepts_var_vmail(self) -> None:
         h = PreflightHarness(force_tty="1", omit_system_dir_check=True)
