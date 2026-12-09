@@ -168,14 +168,22 @@ if [[ -f "$DB_CONF" ]]; then
             set +e
             "$py_bin" - "$scratch" "$daemon_py" <<'PY'
 import importlib.util
+import os
 import sys
 
 conf_path, daemon_py = sys.argv[1], sys.argv[2]
+daemon_dir = os.path.dirname(os.path.abspath(daemon_py))
+if daemon_dir:
+    sys.path.insert(0, daemon_dir)
 spec = importlib.util.spec_from_file_location("mail_proxy_daemon", daemon_py)
 if spec is None or spec.loader is None:
     sys.exit(2)
 mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
+try:
+    spec.loader.exec_module(mod)
+except ImportError as exc:
+    print(f"[FAIL] daemon module could not be imported: {exc}")
+    sys.exit(3)
 try:
     mod.Database(conf_file=conf_path)
 except ValueError:
@@ -188,6 +196,8 @@ PY
                 pass "daemon refuses CHANGE_ME placeholder"
             elif [[ $probe_rc -eq 2 ]]; then
                 fail "CHANGE_ME probe could not load mail-proxy-daemon.py"
+            elif [[ $probe_rc -eq 3 ]]; then
+                FAILURES=$((FAILURES + 1))
             else
                 fail "daemon did not refuse CHANGE_ME placeholder"
             fi
