@@ -37,6 +37,30 @@ read_configured_mail_store_path() {
     python3 "$py" read-effective --conf "$conf" --legacy "$MAIL_STORE_LEGACY_DEFAULT"
 }
 
+# Raw mail_store_path from conf only (no legacy fallback); returns 1 when absent.
+read_raw_mail_store_path_from_conf() {
+    local conf="${1:-${MAIL_STORE_CONF:-/etc/mail-proxy/mail-store.conf}}"
+    local py err_file path rc
+    py="$(_mail_store_path_py)"
+    err_file="$(mktemp)"
+    if declare -F register_tmpfile >/dev/null 2>&1
+    then
+        register_tmpfile "$err_file"
+    fi
+    path="$(python3 "$py" read-raw --conf "$conf" 2>"$err_file")" && rc=0 || rc=$?
+    if [[ "$rc" -eq 3 ]]
+    then
+        rm -f "$err_file"
+        return 1
+    fi
+    if [[ "$rc" -ne 0 ]]
+    then
+        fatal "$(tr -d '\n' < "$err_file")"
+    fi
+    rm -f "$err_file"
+    printf '%s' "$path"
+}
+
 write_mail_store_config() {
     local detected conf py action rc stderr_file line
 

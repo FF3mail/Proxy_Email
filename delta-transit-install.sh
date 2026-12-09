@@ -690,6 +690,23 @@ installer_has_tty() {
     [[ -t 0 ]]
 }
 
+# Stubbable wrapper for tests (issue #255 manual mail-store prompts).
+installer_prompt_read_line() {
+    local __varname="$1"
+    local __prompt="$2"
+    local __line=""
+
+    printf '%s' "$__prompt" >&2
+    if ! IFS= read -r __line
+    then
+        printf -v "$__varname" ''
+        return 1
+    fi
+    __line="${__line%$'\r'}"
+    printf -v "$__varname" '%s' "$__line"
+    return 0
+}
+
 abort_panel_master_no_tty() {
     cat >&2 <<'EOF'
 [ERROR] No active panel master and no interactive TTY available.
@@ -906,6 +923,7 @@ phase_preflight() {
     ask_public_url
     ask_mysql_root_password
     ask_pip_mirror
+    preflight_resolve_mail_store
     preflight_panel_master_readiness
 
     command -v systemd-analyze >/dev/null 2>&1 \
@@ -1643,6 +1661,9 @@ ensure_log_file() {
 # Issue #256: mail-store.conf provisioning and systemd path helpers.
 # shellcheck source=scripts/mail-store-config.sh disable=SC1091
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/mail-store-config.sh"
+# Issue #255: Preflight mail-store auto-detect / manual prompt / existing conf.
+# shellcheck source=scripts/mail-store-preflight.sh disable=SC1091
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/mail-store-preflight.sh"
 
 # Refuse chmod on detected store dir(s) unless owned by Dovecot mail user (#249).
 verify_mail_store_ownership_before_harden() {
@@ -1679,9 +1700,12 @@ EOF
 }
 
 harden_maildir_permissions() {
-    if ! detect_mail_store_directories
+    if [[ "${#DETECTED_MAIL_STORE_DIRS[@]}" -eq 0 ]]
     then
-        return 1
+        if ! detect_mail_store_directories
+        then
+            return 1
+        fi
     fi
 
     verify_mail_store_ownership_before_harden

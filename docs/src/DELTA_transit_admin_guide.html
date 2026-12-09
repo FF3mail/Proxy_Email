@@ -114,6 +114,13 @@ Yandex и Microsoft с <code>ON DUPLICATE KEY UPDATE</code>, то есть по�
 <code>/var/vmail</code>, определяет каталог(и) хранения через Dovecot + iRedMail и только на них выполняет проверку
 владельца и <code>chmod o-rwx</code>.</p>
 
+<p>Если автоматическое определение в Preflight не срабатывает, установщик (при наличии
+интерактивного терминала) запрашивает <strong>один</strong> каталог узла хранения
+(абсолютный путь, не верхний <code>/var/vmail</code>, а например
+<code>/var/vmail/vmail1</code>). Допустимые символы в пути: латиница, цифры и
+<code>._@+:,/-</code>; ввод проверяется владельцем Dovecot и выборочным
+<code>doveadm user -f home</code>, затем требуется явное подтверждение.</p>
+
 <p>Установщик также копирует в <code>/usr/local/bin/</code> скрипты
 <code>verify-install-regression.sh</code>, <code>mail-store-detect.sh</code> (библиотека определения каталога)
 и <code>php_fpm_intl_verify.sh</code> (проверка intl PHP CLI / PHP-FPM для регрессионного скрипта).</p>

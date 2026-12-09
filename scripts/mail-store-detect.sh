@@ -398,3 +398,48 @@ EOF
     DETECTED_MAIL_STORE_DIRS=("${final_nodes[@]}")
     return 0
 }
+
+# Cross-check Dovecot mailbox homes against a store node directory (issue #255).
+# 0 — at least one sampled home is under base; 1 — homes seen but none under base;
+# 2 — cross-check impossible (no doveadm, no DB users, or no homes returned).
+mail_store_cross_check_doveadm_under_node() {
+    local base="$1"
+    local normalized_base home user had_homes=0 matched=0
+
+    normalized_base="$(normalize_mail_path "$base")"
+
+    if ! command -v doveadm >/dev/null 2>&1
+    then
+        return 2
+    fi
+
+    if ! _read_iredmail_mailbox_map_credentials \
+        || ! _collect_sample_mailbox_usernames_from_db
+    then
+        return 2
+    fi
+
+    for user in "${MAIL_STORE_SAMPLE_USERS[@]}"
+    do
+        home="$(doveadm user -f home "$user" 2>/dev/null || true)"
+        home="${home//$'\r'/}"
+        home="${home//$'\n'/}"
+        [[ -n "$home" ]] || continue
+        had_homes=1
+        home="$(normalize_mail_path "$home")"
+        if _home_matches_store_node "$home" "$normalized_base"
+        then
+            matched=1
+        fi
+    done
+
+    if [[ "$had_homes" -eq 0 ]]
+    then
+        return 2
+    fi
+    if [[ "$matched" -eq 1 ]]
+    then
+        return 0
+    fi
+    return 1
+}
