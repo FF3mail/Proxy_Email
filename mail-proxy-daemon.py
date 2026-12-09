@@ -95,6 +95,11 @@ from large_message_gate import (
     build_large_message_gate,
     emit_pending_configuration_warnings,
 )
+from mail_store_path import (
+    DEFAULT_MAIL_STORE_PATH,
+    MAIL_STORE_CONF_FILE,
+    resolve_maildir_base,
+)
 
 # Константы конфигурации
 CRYPTO_KEY_FILE = '/etc/mail-proxy/crypto.key'
@@ -106,7 +111,8 @@ PID_FILE = '/run/mail-proxy/mail-proxy.pid'
 LOCK_FILE = os.environ.get('MAIL_PROXY_LOCK_FILE', '/run/mail-proxy/mail-proxy.lock')
 EXIT_LOCK_HELD = 75
 _instance_lock_fd: Optional[int] = None
-MAILDIR_BASE = '/var/vmail/vmail1'
+# Resolved at startup from mail-store.conf (issue #256); default matches legacy installs.
+MAILDIR_BASE = DEFAULT_MAIL_STORE_PATH
 LOCAL_SMTP_HOST = '127.0.0.1'
 LOCAL_SMTP_PORT = 25
 IMAP_TIMEOUT = 60
@@ -4095,8 +4101,15 @@ def remove_pid_file(path: str = PID_FILE) -> None:
 
 # Главная точка входа в приложение
 def main():
+    global MAILDIR_BASE
     setup_logging()
     emit_pending_configuration_warnings(logger)
+    try:
+        MAILDIR_BASE = resolve_maildir_base(MAIL_STORE_CONF_FILE, logger=logger)
+    except ValueError as exc:
+        logger.critical('%s', exc)
+        sys.exit(1)
+    logger.info('MAILDIR_BASE=%s (from %s)', MAILDIR_BASE, MAIL_STORE_CONF_FILE)
     logger.info("=" * 60)
     logger.info("DELTA-transit mail-proxy-daemon service starting")
     logger.info(

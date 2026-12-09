@@ -43,7 +43,7 @@ ProtectHome=true
 # Явно разрешаем только те пути, которые демону реально нужны для записи.
 # Все остальные пути недоступны для записи даже при ProtectSystem=strict.
 # /tmp исключён — демон использует /var/spool/mail-proxy/tmp
-ReadWritePaths=/var/log/mail-proxy /var/vmail/vmail1 /var/spool/mail-proxy
+ReadWritePaths=/var/log/mail-proxy __MAIL_PROXY_MAIL_STORE_PATH__ /var/spool/mail-proxy
 
 # Конфигурационные файлы — только чтение.
 # Криптоключ и db.conf не должны изменяться демоном.
