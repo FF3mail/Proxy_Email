@@ -4,61 +4,41 @@
 # shellcheck disable=SC2034
 MAIL_STORE_LEGACY_DEFAULT="${MAIL_STORE_LEGACY_DEFAULT:-/var/vmail/vmail1}"
 
-reject_mail_store_path_for_unit() {
-    local p="$1"
-    if [[ -z "$p" ]]
+_mail_store_path_py() {
+    if [[ -n "${MAIL_STORE_PATH_PY:-}" ]]
     then
-        fatal "Invalid mail store path for systemd unit (not absolute): <empty>"
+        printf '%s' "$MAIL_STORE_PATH_PY"
+        return 0
     fi
-    if ! python3 - "$p" <<'PY'
-import sys
+    local src_tree
+    src_tree="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    printf '%s' "${src_tree}/mail_store_path.py"
+}
 
-path = sys.argv[1]
-if not path.startswith("/"):
-    sys.exit(2)
-if any(ch in path for ch in " \t\n\r\0"):
-    sys.exit(3)
-PY
+reject_mail_store_path_for_unit() {
+    local p="$1" py err_file
+    py="$(_mail_store_path_py)"
+    err_file="$(mktemp)"
+    if declare -F register_tmpfile >/dev/null 2>&1
     then
-        case "$?" in
-            2)
-                fatal "Invalid mail store path for systemd unit (not absolute): ${p}"
-                ;;
-            *)
-                fatal "Invalid mail store path for systemd unit (injection rejected): ${p}"
-                ;;
-        esac
+        register_tmpfile "$err_file"
     fi
+    if ! python3 "$py" check-unit "$p" 2>"$err_file"
+    then
+        fatal "$(tr -d '\n' < "$err_file")"
+    fi
+    rm -f "$err_file"
 }
 
 read_configured_mail_store_path() {
     local conf="${1:-${MAIL_STORE_CONF:-/etc/mail-proxy/mail-store.conf}}"
-    python3 - "$conf" "$MAIL_STORE_LEGACY_DEFAULT" <<'PY'
-import configparser
-import os
-import sys
-
-conf_file, legacy = sys.argv[1], sys.argv[2]
-if not os.path.isfile(conf_file):
-    print(legacy)
-    raise SystemExit(0)
-cfg = configparser.ConfigParser()
-cfg.read(conf_file, encoding="utf-8")
-if "mail" not in cfg or not cfg.has_option("mail", "mail_store_path"):
-    print(legacy)
-    raise SystemExit(0)
-raw = cfg.get("mail", "mail_store_path", fallback="").strip()
-if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
-    raw = raw[1:-1].strip()
-if not raw:
-    print(legacy)
-    raise SystemExit(0)
-print(raw.rstrip("/"))
-PY
+    local py
+    py="$(_mail_store_path_py)"
+    python3 "$py" read-effective --conf "$conf" --legacy "$MAIL_STORE_LEGACY_DEFAULT"
 }
 
 write_mail_store_config() {
-    local detected existing
+    local detected conf py action rc stderr_file line
 
     if [[ "${#DETECTED_MAIL_STORE_DIRS[@]}" -eq 0 ]]
     then
@@ -71,47 +51,52 @@ write_mail_store_config() {
         log_warn "Multiple mail store nodes detected; mail-store.conf uses primary path ${detected}"
     fi
 
-    local conf="${MAIL_STORE_CONF:-/etc/mail-proxy/mail-store.conf}"
-    if [[ -f "$conf" ]]
-    then
-        existing="$(read_configured_mail_store_path "$conf")"
-        if [[ "$existing" != "$detected" ]]
-        then
-            log_warn "mail-store.conf keeps existing mail_store_path=${existing} (newly detected: ${detected})"
-        else
-            log_info "mail-store.conf already records mail_store_path=${existing}"
-        fi
-        return 0
-    fi
+    conf="${MAIL_STORE_CONF:-/etc/mail-proxy/mail-store.conf}"
+    py="$(_mail_store_path_py)"
 
-    log_info "Writing mail-store.conf (mail_store_path=${detected})"
-    if ! MAIL_STORE_DETECTED_PATH="$detected" python3 - "$conf" <<'PY'
-import configparser
-import os
-import sys
+    reject_mail_store_path_for_unit "$detected"
 
-out_file = sys.argv[1]
-path = os.environ.get("MAIL_STORE_DETECTED_PATH", "")
-if not path or not path.startswith("/"):
-    sys.exit("invalid MAIL_STORE_DETECTED_PATH")
-if any(ch in path for ch in " \t\n\r\0"):
-    sys.exit("invalid MAIL_STORE_DETECTED_PATH characters")
-
-cfg = configparser.ConfigParser()
-cfg["mail"] = {"mail_store_path": path.rstrip("/")}
-tmp = out_file + ".tmp"
-with open(tmp, "w", encoding="utf-8") as f:
-    cfg.write(f)
-os.chmod(tmp, 0o644)
-os.replace(tmp, out_file)
-PY
+    stderr_file="$(mktemp)"
+    if declare -F register_tmpfile >/dev/null 2>&1
     then
-        fatal "mail-store.conf write failed"
+        register_tmpfile "$stderr_file"
     fi
-    chmod 0644 "$conf"
-    if [[ "$(id -u)" -eq 0 ]]
+    rc=0
+    action="$(python3 "$py" provision --conf "$conf" --detected "$detected" 2>"$stderr_file")" || rc=$?
+    if [[ -s "$stderr_file" ]]
     then
-        chown root:root "$conf"  # pragma: allowlist secret
+        while IFS= read -r line
+        do
+            case "$line" in
+                "[WARN]"*)
+                    log_warn "${line#\[WARN\] }"
+                    ;;
+                "[ERROR]"*)
+                    log_error "${line#\[ERROR\] }"
+                    ;;
+                *)
+                    log_error "$line"
+                    ;;
+            esac
+        done < "$stderr_file"
     fi
-    log_ok "mail-store.conf provisioned"
+    rm -f "$stderr_file"
+    if [[ "$rc" -ne 0 ]]
+    then
+        fatal "mail-store.conf provisioning refused: invalid existing mail_store_path"
+    fi
+    case "$action" in
+        written|provisioned)
+            log_info "Writing mail-store.conf (mail_store_path=${detected})"
+            log_ok "mail-store.conf provisioned"
+            ;;
+        unchanged)
+            log_info "mail-store.conf already records mail_store_path=${detected}"
+            ;;
+        kept)
+            ;;
+        *)
+            fatal "unexpected mail-store provision action: ${action}"
+            ;;
+    esac
 }
