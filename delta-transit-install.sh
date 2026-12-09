@@ -40,6 +40,8 @@ VENV_PATH="${INSTALL_ROOT}/venv"
 TEMP_DIR="/var/spool/mail-proxy/tmp"
 CONFIG_DIR="/etc/mail-proxy"
 DB_CONF="${CONFIG_DIR}/db.conf"
+MAIL_STORE_CONF="${CONFIG_DIR}/mail-store.conf"
+MAIL_STORE_LEGACY_DEFAULT="/var/vmail/vmail1"
 CRYPTO_KEY="${CONFIG_DIR}/crypto.key"
 SECRETS_FILE="${CONFIG_DIR}/install-secrets.txt"
 SYSTEMD_UNIT="/etc/systemd/system/mail-proxy.service"
@@ -113,6 +115,7 @@ DAEMON_RUNTIME_MODULES=(
     "./mail_disposal.py"
     "./referent_notify.py"
     "./large_message_gate.py"
+    "./mail_store_path.py"
 )
 
 REQUIRED_FILES=(
@@ -1637,6 +1640,9 @@ ensure_log_file() {
 # Issue #249: mail store detection (see scripts/mail-store-detect.sh).
 # shellcheck source=scripts/mail-store-detect.sh disable=SC1091
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/mail-store-detect.sh"
+# Issue #256: mail-store.conf provisioning and systemd path helpers.
+# shellcheck source=scripts/mail-store-config.sh disable=SC1091
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/mail-store-config.sh"
 
 # Refuse chmod on detected store dir(s) unless owned by Dovecot mail user (#249).
 verify_mail_store_ownership_before_harden() {
@@ -1769,6 +1775,7 @@ phase_users_groups() {
     secure_web_root
     ensure_log_file
     harden_maildir_permissions
+    write_mail_store_config
     validate_www_data_has_no_maildir_access
     validate_crypto_permissions
     validate_dbconf_permissions
@@ -3556,7 +3563,10 @@ validate_service_source() {
 }
 
 install_systemd_unit() {
-    local tmp
+    local tmp mail_store_path
+    mail_store_path="$(read_configured_mail_store_path)"
+    reject_mail_store_path_for_unit "$mail_store_path"
+
     tmp="$(mktemp)"
     register_tmpfile "$tmp"
     cp "$SERVICE_FILE" "$tmp"
@@ -3566,6 +3576,7 @@ install_systemd_unit() {
     sed -i '/^+[^+]/d' "$tmp"
 
     sed -i "s|/usr/bin/python3|${VENV_PATH}/bin/python3|g" "$tmp"
+    sed -i "s|__MAIL_PROXY_MAIL_STORE_PATH__|${mail_store_path}|g" "$tmp"
 
     mv "$tmp" "$SYSTEMD_TARGET"
 }
@@ -3620,10 +3631,16 @@ install_routing_dropin() {
 enable_service() { systemctl enable mail-proxy.service; }
 
 verify_unit_paths() {
+    local mail_store_path
+    mail_store_path="$(read_configured_mail_store_path)"
+    reject_mail_store_path_for_unit "$mail_store_path"
+
     grep -F "${VENV_PATH}/bin/python3" "$SYSTEMD_TARGET" >/dev/null \
         || fatal "VENV python not found in unit"
     grep -F 'Wants=mariadb.service' "$SYSTEMD_TARGET" >/dev/null \
         || fatal "Wants=mariadb.service missing from unit"
+    grep -F "ReadWritePaths=/var/log/mail-proxy ${mail_store_path} /var/spool/mail-proxy" "$SYSTEMD_TARGET" >/dev/null \
+        || fatal "ReadWritePaths mail store path mismatch in unit (expected ${mail_store_path})"
     if grep -E '^Requires=mariadb\.service' "$SYSTEMD_TARGET" >/dev/null
     then
         fatal "Requires=mariadb.service must not be in unit (NFR-7 / ACC-103)"
