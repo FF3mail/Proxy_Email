@@ -283,6 +283,18 @@ def _cli_check_unit(path: str) -> int:
     return 0
 
 
+def _cli_read_raw(conf_file: str) -> int:
+    try:
+        raw = _read_raw_mail_store_path(conf_file)
+    except (OSError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if raw is None:
+        return 3
+    print(raw)
+    return 0
+
+
 def _cli_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog='mail_store_path.py')
     sub = parser.add_subparsers(dest='command', required=True)
@@ -298,9 +310,17 @@ def _cli_main(argv: list[str]) -> int:
     prov.add_argument('--conf', required=True)
     prov.add_argument('--detected', required=True)
 
+    read_raw = sub.add_parser(
+        'read-raw',
+        help='Print mail_store_path from conf, exit 3 if missing or empty',
+    )
+    read_raw.add_argument('--conf', required=True)
+
     args = parser.parse_args(argv)
     if args.command == 'check-unit':
         return _cli_check_unit(args.path)
+    if args.command == 'read-raw':
+        return _cli_read_raw(args.conf)
     if args.command == 'read-effective':
         print(read_effective_mail_store_path(args.conf, args.legacy))
         return 0
