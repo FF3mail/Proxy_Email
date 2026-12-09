@@ -127,6 +127,25 @@ def _populate_stub_tree(tree_base: Path, *, include_lookup: bool = True) -> Path
     return daemon_py
 
 
+def _assert_probe_pass(
+    case: unittest.TestCase,
+    result: subprocess.CompletedProcess[str],
+) -> None:
+    combined = result.stdout + result.stderr
+    case.assertEqual(result.returncode, 0, combined)
+    case.assertNotIn("[FAIL]", combined)
+
+
+def _assert_relationship_lookup_import_failure_combined(
+    case: unittest.TestCase,
+    result: subprocess.CompletedProcess[str],
+) -> None:
+    combined = result.stdout + result.stderr
+    case.assertNotEqual(result.returncode, 0)
+    case.assertIn("ModuleNotFoundError", combined)
+    case.assertIn("relationship_lookup", combined)
+
+
 @unittest.skipIf(platform.system() == "Windows", "bash/cwd probe tests require Unix")
 class VerifyChangeMeProbeCwdTests(unittest.TestCase):
     """CHANGE_ME embedded probe logic: cwd-independent imports."""
@@ -136,49 +155,38 @@ class VerifyChangeMeProbeCwdTests(unittest.TestCase):
         cls._verify_text = VERIFY.read_text(encoding="utf-8")
         cls._probe_py = _extract_change_me_probe_py(cls._verify_text)
 
+    def _expect_probe_pass(
+        self,
+        run_cwd: Path,
+        conf_path: Path,
+        daemon_py: Path,
+        *,
+        probe_py: str | None = None,
+    ) -> None:
+        proc = _run_probe(
+            probe_py if probe_py is not None else self._probe_py,
+            cwd=run_cwd,
+            conf_path=conf_path,
+            daemon_py=daemon_py,
+        )
+        _assert_probe_pass(self, proc)
+
     def test_probe_pass_from_multiple_cwds(self) -> None:
-        cases: list[tuple[str, str]] = [
-            ("stub_tree", "stub"),
-            ("slash", "/"),
-            ("empty_tmp", "empty"),
-        ]
-        for label, kind in cases:
-            with self.subTest(cwd=label):
-                with tempfile.TemporaryDirectory() as stub_tmp:
-                    tree_base = Path(stub_tmp) / "stub"
-                    tree_base.mkdir()
-                    daemon_py = _populate_stub_tree(tree_base)
-                    conf_path = tree_base / "db_change_me.conf"
-                    if kind == "stub":
-                        run_cwd = tree_base
-                    elif kind == "/":
-                        run_cwd = Path("/")
-                    else:
-                        with tempfile.TemporaryDirectory() as empty_tmp:
-                            run_cwd = Path(empty_tmp)
-                            proc = _run_probe(
-                                self._probe_py,
-                                cwd=run_cwd,
-                                conf_path=conf_path,
-                                daemon_py=daemon_py,
-                            )
-                            self.assertEqual(
-                                proc.returncode,
-                                0,
-                                proc.stdout + proc.stderr,
-                            )
-                        continue
-                    proc = _run_probe(
-                        self._probe_py,
-                        cwd=run_cwd,
-                        conf_path=conf_path,
-                        daemon_py=daemon_py,
-                    )
-                    self.assertEqual(
-                        proc.returncode,
-                        0,
-                        proc.stdout + proc.stderr,
-                    )
+        with tempfile.TemporaryDirectory() as stub_tmp:
+            tree_base = Path(stub_tmp) / "stub"
+            tree_base.mkdir()
+            daemon_py = _populate_stub_tree(tree_base)
+            conf_path = tree_base / "db_change_me.conf"
+
+            with self.subTest(cwd="stub_tree"):
+                self._expect_probe_pass(tree_base, conf_path, daemon_py)
+
+            with self.subTest(cwd="slash"):
+                self._expect_probe_pass(Path("/"), conf_path, daemon_py)
+
+            with self.subTest(cwd="empty_tmp"):
+                with tempfile.TemporaryDirectory() as empty_tmp:
+                    self._expect_probe_pass(Path(empty_tmp), conf_path, daemon_py)
 
     def test_old_probe_fails_from_unrelated_cwd(self) -> None:
         with tempfile.TemporaryDirectory() as stub_tmp:
@@ -187,18 +195,18 @@ class VerifyChangeMeProbeCwdTests(unittest.TestCase):
             daemon_py = _populate_stub_tree(tree_base)
             conf_path = tree_base / "db_change_me.conf"
             with tempfile.TemporaryDirectory() as empty_tmp:
-                empty = Path(empty_tmp)
                 proc = _run_probe(
                     _OLD_CHANGE_ME_PROBE_PY,
-                    cwd=empty,
+                    cwd=Path(empty_tmp),
                     conf_path=conf_path,
                     daemon_py=daemon_py,
                 )
             self.assertNotEqual(proc.returncode, 0)
-            combined = proc.stdout + proc.stderr
+            self.assertIn("ModuleNotFoundError", proc.stderr)
+            self.assertIn("relationship_lookup", proc.stderr)
             self.assertNotIn(
                 "[FAIL] daemon module could not be imported:",
-                combined,
+                proc.stdout + proc.stderr,
             )
 
     def test_missing_lookup_distinct_import_fail(self) -> None:
@@ -223,25 +231,17 @@ class VerifyChangeMeProbeCwdTests(unittest.TestCase):
                 proc.stdout + proc.stderr,
             )
 
-    def test_scratch_conf_not_under_etc_mail_proxy(self) -> None:
-        with tempfile.TemporaryDirectory() as stub_tmp:
-            tree_base = Path(stub_tmp) / "stub"
-            tree_base.mkdir()
-            daemon_py = _populate_stub_tree(tree_base)
-            conf_path = tree_base / "db_change_me.conf"
-            self.assertNotEqual(conf_path.parts[:3], ("/", "etc", "mail-proxy"))
-            proc = _run_probe(
-                self._probe_py,
-                cwd=Path("/"),
-                conf_path=conf_path,
-                daemon_py=daemon_py,
-            )
-            self.assertEqual(proc.returncode, 0)
-
     def test_mutation_without_sys_path_insert_fails_from_unrelated_cwd(self) -> None:
         mutated = self._probe_py.replace(
             "    sys.path.insert(0, daemon_dir)\n",
-            "",
+            "    pass  # mutation: sys.path insert removed\n",
+        ).replace(
+            "try:\n"
+            "    spec.loader.exec_module(mod)\n"
+            "except ImportError as exc:\n"
+            '    print(f"[FAIL] daemon module could not be imported: {exc}")\n'
+            "    sys.exit(3)\n",
+            "spec.loader.exec_module(mod)\n",
         )
         self.assertNotEqual(mutated, self._probe_py)
         with tempfile.TemporaryDirectory() as stub_tmp:
@@ -250,14 +250,13 @@ class VerifyChangeMeProbeCwdTests(unittest.TestCase):
             daemon_py = _populate_stub_tree(tree_base)
             conf_path = tree_base / "db_change_me.conf"
             with tempfile.TemporaryDirectory() as empty_tmp:
-                empty = Path(empty_tmp)
                 proc = _run_probe(
                     mutated,
-                    cwd=empty,
+                    cwd=Path(empty_tmp),
                     conf_path=conf_path,
                     daemon_py=daemon_py,
                 )
-            self.assertNotEqual(proc.returncode, 0)
+            _assert_relationship_lookup_import_failure_combined(self, proc)
 
 
 class VerifyChangeMeProbeExtractTests(unittest.TestCase):
