@@ -130,12 +130,16 @@ final class FakeRelationshipCrudStatement
             return true;
         }
 
-        if ($sql === 'select id, email from clients where id = ? and referent_id = ?') {
+        if ($sql === 'select id, email, active from clients where id = ? and referent_id = ?') {
             $id = (int) ($this->params[0] ?? 0);
             $referentId = (int) ($this->params[1] ?? 0);
             $row = $this->pdo->clients[$id] ?? null;
             $this->result = ($row !== null && (int) $row['referent_id'] === $referentId)
-                ? ['id' => (int) $row['id'], 'email' => (string) $row['email']]
+                ? [
+                    'id' => (int) $row['id'],
+                    'email' => (string) $row['email'],
+                    'active' => (int) $row['active'],
+                ]
                 : false;
 
             return true;
@@ -224,11 +228,12 @@ final class FakeRelationshipCrudStatement
             return true;
         }
 
-        if ($sql === 'delete from clients where id = ? and referent_id = ?') {
+        if ($sql === 'delete from clients where id = ? and referent_id = ? and active = 0') {
             $id = (int) ($this->params[0] ?? 0);
             $referentId = (int) ($this->params[1] ?? 0);
             if (isset($this->pdo->clients[$id])
                 && (int) $this->pdo->clients[$id]['referent_id'] === $referentId
+                && (int) $this->pdo->clients[$id]['active'] === 0
             ) {
                 unset($this->pdo->clients[$id]);
                 $this->rowCount = 1;
@@ -401,6 +406,7 @@ $fxDel = buildTwoRelationshipFixture();
 $c2DelBefore = relationshipOwnershipSnapshot($fxDel['pdo']->clients[102]);
 $found = findClientRelationshipOwnedByReferent($fxDel['pdo'], 101, 1);
 assert_true($found !== null && (int) $found['id'] === 101, 'find C1 owned by referent');
+assert_true(toggleClientRelationshipActive($fxDel['pdo'], 101, 1) === 0, 'disable C1 before delete (ACT-8)');
 $deleted = deleteClientRelationshipRow($fxDel['pdo'], 101, 1);
 assert_true($deleted === 1, 'deleteClientRelationshipRow removes C1');
 assert_true(!isset($fxDel['pdo']->clients[101]), 'C1 row gone');

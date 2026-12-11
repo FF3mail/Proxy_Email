@@ -326,6 +326,7 @@ return [
     'relationship.error.maildir_referent_outbox_collision' => 'Путь maildir {path} совпадает с local_outbox референта #{referent_id} — укажите отдельный Maildir клиента, кроме единственного допустимого случая «свой референт»',
     'relationship.error.maildir_referent_outbox_symmetric' => 'Путь maildir {path} совпадает с local_outbox референта #{referent_id}, но другая связь этого референта уже использует этот путь',
     'relationship.error.save_failed' => 'Не удалось сохранить связь',
+    'relationship.error.delete_enabled' => 'Связь включена. Сначала отключите её, затем удалите.',
 
     // External accounts
     'account.title' => 'Внешний аккаунт',

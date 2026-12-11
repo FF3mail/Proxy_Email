@@ -56,9 +56,13 @@ assert_contains($helper, 'getVmailLookupPdo', 'reuses vmail lookup PDO');
 assert_contains($helper, 'function findRelationshipUniqueCollision', 'app-layer unique check');
 assert_contains($helper, 'function updateClientRelationshipRow', 'CRUD update helper extracted');
 assert_contains($helper, 'function deleteClientRelationshipRow', 'CRUD delete helper extracted');
+assert_contains($helper, 'function clientRelationshipIsDeletable', 'ACT-8 deletable helper');
+assert_contains($helper, 'AND active = 0', 'delete helper requires inactive row');
 assert_contains($helper, 'function toggleClientRelationshipActive', 'CRUD toggle helper extracted');
 assert_contains($index, 'updateClientRelationshipRow(', 'save handler uses update helper');
 assert_contains($index, 'deleteClientRelationshipRow(', 'delete handler uses delete helper');
+assert_contains($index, 'clientRelationshipIsDeletable', 'delete handler checks ACT-8');
+assert_contains($index, 'relationship.error.delete_enabled', 'delete handler flash for enabled');
 assert_contains($index, 'toggleClientRelationshipActive(', 'toggle handler uses client toggle helper');
 assert_contains(
     $helper,
@@ -71,6 +75,8 @@ assert_true(
 );
 assert_contains($ru, 'relationship.error.mailbox_not_provisioned', 'RU i18n mailbox error');
 assert_contains($en, 'relationship.error.mailbox_not_provisioned', 'EN i18n mailbox error');
+assert_contains($ru, 'relationship.error.delete_enabled', 'RU i18n delete_enabled');
+assert_contains($en, 'relationship.error.delete_enabled', 'EN i18n delete_enabled');
 
 // Legacy single client_email create path must not create incomplete relationships
 assert_true(!str_contains($index, 'name="client_email"'), 'legacy client_email field removed from create');

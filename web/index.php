@@ -2057,7 +2057,25 @@ function handleRelationshipDelete(): void
         redirectTo('referent_view', ['id' => $referentId, 'tab' => 'clients']);
     }
 
-    deleteClientRelationshipRow($pdo, $id, $referentId);
+    if (!clientRelationshipIsDeletable($row)) {
+        writeLog('Relationship delete refused (enabled): ID ' . $id);
+        setFlash('error', __('relationship.error.delete_enabled'));
+        if ((string) ($_POST['return_to'] ?? '') === 'referent_view') {
+            redirectUsingReturnTo('referent_view', ['id' => $referentId], $referentId);
+        }
+        redirectTo('referent_view', ['id' => $referentId, 'tab' => 'clients']);
+    }
+
+    $deletedRows = deleteClientRelationshipRow($pdo, $id, $referentId);
+    if ($deletedRows === 0) {
+        writeLog('Relationship delete refused (enabled): ID ' . $id);
+        setFlash('error', __('relationship.error.delete_enabled'));
+        if ((string) ($_POST['return_to'] ?? '') === 'referent_view') {
+            redirectUsingReturnTo('referent_view', ['id' => $referentId], $referentId);
+        }
+        redirectTo('referent_view', ['id' => $referentId, 'tab' => 'clients']);
+    }
+
     writeLog('ClientRelationship deleted: ID ' . $id . ' email=' . (string)$row['email']);
     setFlash('success', __('relationship.deleted'));
     if (referentSyncActiveAfterRelationshipChange($pdo, $referentId)) {
