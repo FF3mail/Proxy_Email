@@ -846,6 +846,7 @@ function renderReferentCardUi(): void
     (function () {
       var REF_ID = <?= (int) $id ?>;
       var TAB_KEYS = ['overview', 'local', 'external', 'clients'];
+      var relDeleteWhileEnabledMsg = <?= json_encode(__('relationship.error.delete_enabled'), JSON_UNESCAPED_UNICODE) ?>;
 
       function syncAuth(scope) {
         var sel = document.querySelector('[data-auth-toggle="' + scope + '"]');
@@ -1013,7 +1014,12 @@ function renderReferentCardUi(): void
           btn.type = 'button';
           btn.className = 'pm-btn pm-btn-danger';
           btn.textContent = 'Удалить связь';
+          if (Number(data.active) === 1) {
+            btn.disabled = true;
+            btn.title = relDeleteWhileEnabledMsg || '';
+          }
           btn.addEventListener('click', function () {
+            if (btn.disabled) return;
             var editDlg = document.getElementById('dlg-rel-edit');
             if (window.PanelModal) window.PanelModal.close(editDlg, true);
             document.getElementById('rel_del_id').value = String(data.id);

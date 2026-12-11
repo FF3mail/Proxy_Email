@@ -325,6 +325,7 @@ return [
     'relationship.error.maildir_referent_outbox_collision' => 'Maildir path {path} matches referent #{referent_id} local_outbox — use a distinct client Maildir unless this is the single accepted own-referent sharing case',
     'relationship.error.maildir_referent_outbox_symmetric' => 'Maildir path {path} matches referent #{referent_id} local_outbox, but another relationship on this referent already claims that path',
     'relationship.error.save_failed' => 'Failed to save relationship',
+    'relationship.error.delete_enabled' => 'The relationship is enabled. Disable it first, then delete it.',
 
     // External accounts
     'account.title' => 'External account',

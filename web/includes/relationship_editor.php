@@ -272,12 +272,22 @@ function findClientRelationshipOwnedByReferent(
     int $referentId
 ): ?array {
     $stmt = $pdo->prepare(
-        'SELECT id, email FROM clients WHERE id = ? AND referent_id = ?'
+        'SELECT id, email, active FROM clients WHERE id = ? AND referent_id = ?'
     );
     $stmt->execute([$relationshipId, $referentId]);
     $row = $stmt->fetch();
 
     return $row === false ? null : $row;
+}
+
+/**
+ * Whether relationship_delete may remove the row (ACT-8: own switch must be off).
+ *
+ * @param array<string, mixed> $row row from findClientRelationshipOwnedByReferent
+ */
+function clientRelationshipIsDeletable(array $row): bool
+{
+    return (int) ($row['active'] ?? 1) === 0;
 }
 
 /**
@@ -341,7 +351,7 @@ function deleteClientRelationshipRow(
     int $referentId
 ): int {
     $stmt = $pdo->prepare(
-        'DELETE FROM clients WHERE id = ? AND referent_id = ?'
+        'DELETE FROM clients WHERE id = ? AND referent_id = ? AND active = 0'
     );
     $stmt->execute([$relationshipId, $referentId]);
 
@@ -900,9 +910,11 @@ function renderRelationshipListSection(int $referentId, string $context = 'form'
                                         'clients'
                                     );
                                     ?>
+                                    <?php $relDeletable = clientRelationshipIsDeletable($row); ?>
                                     <button type="button" class="pm-btn pm-btn-sm pm-btn-danger"
                                             data-rel-del-id="<?= (int)$row['id'] ?>"
-                                            data-rel-del-label="<?= h($extLabel) ?>">
+                                            data-rel-del-label="<?= h($extLabel) ?>"
+                                            <?= $relDeletable ? '' : 'disabled title="' . h(__('relationship.error.delete_enabled')) . '"' ?>>
                                         <?= h(__('common.delete')) ?>
                                     </button>
                                 </div>
