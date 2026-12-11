@@ -352,6 +352,8 @@ return [
     'account.invalid_email' => 'Invalid or empty email address',
     'account.referent_id_required' => 'Referent ID is required',
     'account.access_denied' => 'Access denied',
+    'account.error.delete_bound' => 'The account is used by a relationship. Delete the relationship first, then the account.',
+    'account.error.delete_failed' => 'Failed to delete the external account',
 
     'mail_encryption.ssl_implicit' => 'SSL/TLS (implicit)',
     'mail_encryption.starttls' => 'STARTTLS',

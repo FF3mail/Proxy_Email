@@ -359,6 +359,51 @@ function deleteClientRelationshipRow(
 }
 
 /**
+ * Delete an external account when no relationship references it (DAT-4, ACC-30 step 5).
+ *
+ * @return 'deleted'|'bound'|'not_found'|'error'
+ */
+function deleteExternalAccountIfUnbound(object $pdo, int $accountId, int $referentId): string
+{
+    if ($accountId <= 0 || $referentId <= 0) {
+        return 'not_found';
+    }
+
+    $stmt = $pdo->prepare('SELECT id FROM external_accounts WHERE id = ? AND referent_id = ?');
+    $stmt->execute([$accountId, $referentId]);
+    if ($stmt->fetch() === false) {
+        return 'not_found';
+    }
+
+    $stmt = $pdo->prepare('SELECT COUNT(*) FROM clients WHERE external_account_id = ?');
+    $stmt->execute([$accountId]);
+    $count = (int) $stmt->fetchColumn();
+    if ($count > 0) {
+        return 'bound';
+    }
+
+    try {
+        $stmt = $pdo->prepare('DELETE FROM external_accounts WHERE id = ? AND referent_id = ?');
+        $stmt->execute([$accountId, $referentId]);
+        if ($stmt->rowCount() < 1) {
+            return 'not_found';
+        }
+
+        return 'deleted';
+    } catch (PDOException $e) {
+        $sqlState = (string) ($e->errorInfo[0] ?? '');
+        if (function_exists('writeLog')) {
+            writeLog('External account delete PDO: ' . $e->getMessage());
+        }
+        if ($sqlState === '23000') {
+            return 'bound';
+        }
+
+        return 'error';
+    }
+}
+
+/**
  * Toggle clients.active for one relationship (toggle_active entity=client path).
  * Scoped by relationship id AND referent_id (same ownership boundary as save/delete).
  *

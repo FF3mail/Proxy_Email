@@ -1476,8 +1476,30 @@ function handleAccountDelete(): void
         redirectTo('dashboard');
     }
 
-    $stmt = $pdo->prepare('DELETE FROM external_accounts WHERE id = ? AND referent_id = ?');
-    $stmt->execute([$id, $referentId]);
+    $deleteResult = deleteExternalAccountIfUnbound($pdo, $id, $referentId);
+
+    if ($deleteResult === 'bound') {
+        writeLog('External account delete refused (bound to relationship): ID ' . $id);
+        setFlash('error', __('account.error.delete_bound'));
+        if ((string) ($_POST['return_to'] ?? '') === 'referent_view') {
+            redirectUsingReturnTo('referent_view', ['id' => $referentId], $referentId);
+        }
+        redirectTo('referent_view', ['id' => $referentId, 'tab' => 'external']);
+    }
+
+    if ($deleteResult === 'error') {
+        writeLog('External account delete failed: ID ' . $id);
+        setFlash('error', __('account.error.delete_failed'));
+        if ((string) ($_POST['return_to'] ?? '') === 'referent_view') {
+            redirectUsingReturnTo('referent_view', ['id' => $referentId], $referentId);
+        }
+        redirectTo('referent_view', ['id' => $referentId, 'tab' => 'external']);
+    }
+
+    if ($deleteResult === 'not_found') {
+        setFlash('error', 'Внешний аккаунт не найден');
+        redirectTo('dashboard');
+    }
 
     writeLog('External account deleted: ID ' . $id . ' email=' . (string)$row['email']);
     setFlash('success', 'Внешний аккаунт удалён');
