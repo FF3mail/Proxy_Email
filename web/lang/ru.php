@@ -353,6 +353,8 @@ return [
     'account.invalid_email' => 'Указан некорректный или пустой Email-адрес',
     'account.referent_id_required' => 'Не указан идентификатор референта',
     'account.access_denied' => 'Доступ запрещён',
+    'account.error.delete_bound' => 'Аккаунт используется связью. Сначала удалите связь, затем аккаунт.',
+    'account.error.delete_failed' => 'Не удалось удалить внешний аккаунт',
 
     'mail_encryption.ssl_implicit' => 'SSL/TLS (неявный)',
     'mail_encryption.starttls' => 'STARTTLS',
