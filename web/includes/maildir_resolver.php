@@ -188,6 +188,36 @@ function resolveReferentMaildir(string $email): string
 }
 
 /**
+ * True when MySQL/MariaDB reports a duplicate-key integrity violation (1062).
+ */
+function pdoDuplicateKeyViolation(PDOException $e): bool
+{
+    $sqlState = (string) ($e->errorInfo[0] ?? '');
+    $driverCode = (int) ($e->errorInfo[1] ?? 0);
+
+    return $sqlState === '23000' && $driverCode === 1062;
+}
+
+/**
+ * Operator-facing message for external account save failures (issue #269).
+ */
+function externalAccountSaveUserMessage(Throwable $e): string
+{
+    if ($e instanceof LocalizedUserException) {
+        return $e->getUserMessage();
+    }
+    if ($e instanceof PDOException) {
+        if (pdoDuplicateKeyViolation($e)) {
+            return __('account.error.duplicate_email');
+        }
+
+        return __('error.database_general');
+    }
+
+    return exceptionUserMessage($e);
+}
+
+/**
  * Resolve a user-visible message from any exception (localized or plain).
  */
 function exceptionUserMessage(Throwable $e): string
@@ -195,5 +225,9 @@ function exceptionUserMessage(Throwable $e): string
     if ($e instanceof LocalizedUserException) {
         return $e->getUserMessage();
     }
+    if ($e instanceof PDOException) {
+        return __('error.database_general');
+    }
+
     return $e->getMessage();
 }
