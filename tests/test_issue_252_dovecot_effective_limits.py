@@ -46,6 +46,7 @@ _CONFIGURE_LIMITS_DOVECOT_FUNCTIONS = (
     "dovecot_lim3_trial_on_term",
     "dovecot_lim3_trial_arm_trap",
     "dovecot_lim3_trial_disarm_trap",
+    "dovecot_lim3_trial_path_reserve",
     "dovecot_lim3_trial_register",
     "dovecot_lim3_trial_drop",
     "dovecot_lim3_trial_unregister",
