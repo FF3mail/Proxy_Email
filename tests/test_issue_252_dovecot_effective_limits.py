@@ -46,7 +46,9 @@ _CONFIGURE_LIMITS_DOVECOT_FUNCTIONS = (
     "dovecot_lim3_trial_on_term",
     "dovecot_lim3_trial_arm_trap",
     "dovecot_lim3_trial_disarm_trap",
+    "dovecot_lim3_trial_path_reserve",
     "dovecot_lim3_trial_register",
+    "dovecot_lim3_trial_drop",
     "dovecot_lim3_trial_unregister",
     "dovecot_trial_tree_new",
     "dovecot_lim3_trial_failures_for_chosen_only",
@@ -108,6 +110,11 @@ def _named_function_body(text: str, name: str) -> str:
     if not found:
         raise AssertionError(f"function {name} not found")
     return found.group("body")
+
+
+def _functions_present_in_source(source: str, fnames: tuple[str, ...]) -> tuple[str, ...]:
+    # For proof runs against older configure_limits.sh revisions.
+    return tuple(name for name in fnames if re.search(rf"(?m)^{re.escape(name)}\(\)", source))
 
 
 def _extract_dovecot_lim3_snippet(
@@ -333,6 +340,177 @@ def _run_configure_until_trial_then_signal(
         proc.communicate()
     remaining = _trial_dirs_in(tdir)
     return proc.returncode if proc.returncode is not None else -1, remaining
+
+
+_ISSUE_265_FOREIGN_MARKER = ".issue_265_foreign_marker"
+
+_MKDIR_WRAPPER = textwrap.dedent(
+    """\
+    #!/usr/bin/env bash
+    set -euo pipefail
+    REAL_MKDIR=/usr/bin/mkdir
+    trial_path=""
+    for arg in "$@"; do
+        if [[ "$arg" == *dovecot-lim3-trial.* ]]; then
+            trial_path="$arg"
+        fi
+    done
+    if [[ -n "${DELTA_TEST_ISSUE_265_MKDIR_EXISTING:-}" && -n "$trial_path" ]]; then
+        # Another party creates the path first; the script's own mkdir must then fail.
+        "$REAL_MKDIR" -p "$trial_path"
+        : >"$trial_path/${DELTA_TEST_ISSUE_265_EXISTING_MARKER_NAME}"
+        exec "$REAL_MKDIR" "$@"
+    fi
+    if [[ -n "${DELTA_TEST_ISSUE_265_MKDIR_HOLD:-}" && -n "$trial_path" ]]; then
+        "$REAL_MKDIR" "$@"
+        exec sleep 3600
+    fi
+    exec "$REAL_MKDIR" "$@"
+    """
+)
+
+_CP_WRAPPER = textwrap.dedent(
+    """\
+    #!/usr/bin/env bash
+    set -euo pipefail
+    REAL_CP=/usr/bin/cp
+    dest="${!#}"
+    if [[ -n "${DELTA_TEST_ISSUE_265_CP_HOLD:-}" && "$dest" == *dovecot-lim3-trial.* ]]; then
+        marker="${DELTA_TEST_ISSUE_265_CP_STARTED:-}"
+        "$REAL_CP" "$@" &
+        cp_pid=$!
+        if [[ -n "$marker" ]]; then
+            : >"$marker"
+        fi
+        while kill -0 "$cp_pid" 2>/dev/null; do
+            sleep 0.02
+        done
+        wait "$cp_pid"
+        exit $?
+    fi
+    exec "$REAL_CP" "$@"
+    """
+)
+
+
+def _install_issue_265_path_wrappers(
+    bindir: Path,
+    *,
+    mkdir_existing: bool = False,
+    mkdir_hold: bool = False,
+    cp_hold: bool = False,
+) -> None:
+    def _write_wrapper(name: str, body: str) -> None:
+        path = bindir / name
+        path.write_text(body, encoding="utf-8")
+        path.chmod(0o755)
+
+    if mkdir_hold or mkdir_existing:
+        _write_wrapper("mkdir", _MKDIR_WRAPPER)
+    if cp_hold:
+        _write_wrapper("cp", _CP_WRAPPER)
+
+
+def _issue_265_trial_tree_env(tmp: Path, bindir: Path, *, mode: str) -> dict[str, str]:
+    env = os.environ.copy()
+    env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
+    tdir = tmp / "tmpdir"
+    tdir.mkdir(exist_ok=True)
+    env["TMPDIR"] = str(tdir)
+    if mode == "mkdir_existing":
+        env["DELTA_TEST_ISSUE_265_MKDIR_EXISTING"] = "1"
+        env["DELTA_TEST_ISSUE_265_EXISTING_MARKER_NAME"] = _ISSUE_265_FOREIGN_MARKER
+    elif mode == "mkdir_hold":
+        env["DELTA_TEST_ISSUE_265_MKDIR_HOLD"] = "1"
+    elif mode == "cp_hold":
+        env["DELTA_TEST_ISSUE_265_CP_HOLD"] = "1"
+        env["DELTA_TEST_ISSUE_265_CP_STARTED"] = str(tmp / "cp_started")
+    return env
+
+
+def _run_issue_265_trial_tree_signal(
+    dovecot_etc: Path,
+    tmp: Path,
+    sig: signal.Signals,
+    *,
+    mode: str,
+    to_process_group: bool,
+    arm_trap: bool = True,
+) -> tuple[int, list[Path]]:
+    bindir = _fixture_bin_dir(tmp)
+    _install_issue_265_path_wrappers(
+        bindir,
+        mkdir_existing=mode == "mkdir_existing",
+        mkdir_hold=mode == "mkdir_hold",
+        cp_hold=mode == "cp_hold",
+    )
+    source = CONFIGURE_LIMITS.read_text(encoding="utf-8")
+    fnames = _functions_present_in_source(source, _CONFIGURE_LIMITS_DOVECOT_FUNCTIONS)
+    snippet = _extract_dovecot_lim3_snippet(dovecot_etc, source=source, functions=fnames)
+    body = "dovecot_trial_tree_new\n"
+    if arm_trap:
+        body = "dovecot_lim3_trial_arm_trap\n" + body
+    script = textwrap.dedent(f"""{snippet}\n{body}""")
+    env = _issue_265_trial_tree_env(tmp, bindir, mode=mode)
+    env["DELTA_TEST_DOVECOT_CONF"] = str(dovecot_etc / "dovecot.conf")
+    env["DELTA_TEST_DOVECOT_ETC"] = str(dovecot_etc.resolve())
+    tdir = Path(env["TMPDIR"])
+    proc = subprocess.Popen(
+        [_bash(), "-c", script],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+
+    def _signal_children_of_bash() -> None:
+        ps = subprocess.run(
+            ["ps", "-o", "pid=", "--ppid", str(proc.pid)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        for line in (ps.stdout or "").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                os.kill(int(line), sig)
+            except (ProcessLookupError, ValueError):
+                pass
+
+    def _deliver_signal() -> None:
+        if to_process_group:
+            os.killpg(proc.pid, sig)
+        else:
+            os.kill(proc.pid, sig)
+            _signal_children_of_bash()
+
+    cp_started = tmp / "cp_started"
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        if mode == "mkdir_hold" and _trial_dirs_in(tdir):
+            _deliver_signal()
+            break
+        if mode == "cp_hold" and cp_started.is_file():
+            _deliver_signal()
+            break
+        if proc.poll() is not None:
+            break
+        time.sleep(0.02)
+    try:
+        proc.communicate(timeout=35)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+    remaining = _trial_dirs_in(tdir)
+    return proc.returncode if proc.returncode is not None else -1, remaining
+
+
+def _issue_265_tree_with_slow_copy(tree: Path) -> Path:
+    (tree / "issue_265_slow_copy.bin").write_bytes(b"x" * (32 * 1024 * 1024))
+    return tree
 
 
 def _tree_digest(dovecot_etc: Path) -> str:
@@ -793,6 +971,137 @@ class Issue252DovecotEffectiveLimitsTests(unittest.TestCase):
             self.assertTrue(
                 rc != 143 or len(remaining) > 0,
                 msg=f"old code unexpectedly clean: rc={rc} trials={remaining}",
+            )
+
+    def _assert_issue_265_signal_cleans(
+        self,
+        tree: Path,
+        tmp: Path,
+        sig: signal.Signals,
+        *,
+        mode: str,
+        to_process_group: bool,
+        use_slow_copy: bool = False,
+    ) -> None:
+        work_tree = _issue_265_tree_with_slow_copy(tree) if use_slow_copy else tree
+        rc, remaining = _run_issue_265_trial_tree_signal(
+            work_tree,
+            tmp,
+            sig,
+            mode=mode,
+            to_process_group=to_process_group,
+        )
+        expected_rc = 130 if sig == signal.SIGINT else 143
+        self.assertEqual(rc, expected_rc, msg=f"remaining trial dirs: {remaining}")
+        self.assertEqual(remaining, [])
+
+    def test_issue_265_existing_trial_path_preserves_foreign_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = _copy_fixture("F2", tmp)
+            rc, remaining = _run_issue_265_trial_tree_signal(
+                tree,
+                tmp,
+                signal.SIGTERM,
+                mode="mkdir_existing",
+                to_process_group=True,
+                arm_trap=False,
+            )
+            self.assertNotEqual(rc, 0)
+            self.assertEqual(len(remaining), 1)
+            marker = remaining[0] / _ISSUE_265_FOREIGN_MARKER
+            self.assertTrue(marker.is_file(), msg=f"foreign marker removed: {remaining}")
+
+    @unittest.skipIf(platform.system() not in {"Linux", "Darwin"}, "signal delivery")
+    def test_issue_265_sigint_during_mkdir_cleans_process_group(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = _copy_fixture("F2", tmp)
+            self._assert_issue_265_signal_cleans(
+                tree, tmp, signal.SIGINT, mode="mkdir_hold", to_process_group=True
+            )
+
+    @unittest.skipIf(platform.system() not in {"Linux", "Darwin"}, "signal delivery")
+    def test_issue_265_sigterm_during_mkdir_cleans_process_group(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = _copy_fixture("F2", tmp)
+            self._assert_issue_265_signal_cleans(
+                tree, tmp, signal.SIGTERM, mode="mkdir_hold", to_process_group=True
+            )
+
+    @unittest.skipIf(platform.system() not in {"Linux", "Darwin"}, "signal delivery")
+    def test_issue_265_sigint_during_mkdir_cleans_script_pid(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = _copy_fixture("F2", tmp)
+            self._assert_issue_265_signal_cleans(
+                tree, tmp, signal.SIGINT, mode="mkdir_hold", to_process_group=False
+            )
+
+    @unittest.skipIf(platform.system() not in {"Linux", "Darwin"}, "signal delivery")
+    def test_issue_265_sigterm_during_mkdir_cleans_script_pid(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = _copy_fixture("F2", tmp)
+            self._assert_issue_265_signal_cleans(
+                tree, tmp, signal.SIGTERM, mode="mkdir_hold", to_process_group=False
+            )
+
+    @unittest.skipIf(platform.system() not in {"Linux", "Darwin"}, "signal delivery")
+    def test_issue_265_sigint_during_cp_cleans_process_group(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = _copy_fixture("F2", tmp)
+            self._assert_issue_265_signal_cleans(
+                tree,
+                tmp,
+                signal.SIGINT,
+                mode="cp_hold",
+                to_process_group=True,
+                use_slow_copy=True,
+            )
+
+    @unittest.skipIf(platform.system() not in {"Linux", "Darwin"}, "signal delivery")
+    def test_issue_265_sigterm_during_cp_cleans_process_group(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = _copy_fixture("F2", tmp)
+            self._assert_issue_265_signal_cleans(
+                tree,
+                tmp,
+                signal.SIGTERM,
+                mode="cp_hold",
+                to_process_group=True,
+                use_slow_copy=True,
+            )
+
+    @unittest.skipIf(platform.system() not in {"Linux", "Darwin"}, "signal delivery")
+    def test_issue_265_sigint_during_cp_cleans_script_pid(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = _copy_fixture("F2", tmp)
+            self._assert_issue_265_signal_cleans(
+                tree,
+                tmp,
+                signal.SIGINT,
+                mode="cp_hold",
+                to_process_group=False,
+                use_slow_copy=True,
+            )
+
+    @unittest.skipIf(platform.system() not in {"Linux", "Darwin"}, "signal delivery")
+    def test_issue_265_sigterm_during_cp_cleans_script_pid(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = _copy_fixture("F2", tmp)
+            self._assert_issue_265_signal_cleans(
+                tree,
+                tmp,
+                signal.SIGTERM,
+                mode="cp_hold",
+                to_process_group=False,
+                use_slow_copy=True,
             )
 
 

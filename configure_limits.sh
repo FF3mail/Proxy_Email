@@ -484,20 +484,41 @@ dovecot_lim3_trial_disarm_trap() {
     fi
 }
 
+
+dovecot_lim3_trial_path_reserve() {
+    local -n _path_out="$1"
+    local prefix="${TMPDIR:-/tmp}/dovecot-lim3-trial."
+    local n candidate
+    _path_out=""
+    for (( n = 0; n < 64; n++ )); do
+        candidate="${prefix}${RANDOM}${RANDOM}${n}"
+        if [[ ! -e "$candidate" ]]; then
+            _path_out="$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
 dovecot_lim3_trial_register() {
     local td="$1"
     DOVECOT_LIM3_TRIAL_DIRS+=("$td")
 }
 
-dovecot_lim3_trial_unregister() {
+dovecot_lim3_trial_drop() {
     local td="$1" d
-    rm -rf "$td"
     local -a kept=()
     for d in "${DOVECOT_LIM3_TRIAL_DIRS[@]}"; do
         [[ "$d" == "$td" ]] && continue
         kept+=("$d")
     done
     DOVECOT_LIM3_TRIAL_DIRS=("${kept[@]}")
+}
+
+dovecot_lim3_trial_unregister() {
+    local td="$1" d
+    rm -rf "$td"
+    dovecot_lim3_trial_drop "$td"
 }
 
 dovecot_abs_to_trial_path() {
@@ -547,13 +568,16 @@ dovecot_mutate_candidate_file() {
 dovecot_trial_tree_new() {
     local td
     DOVECOT_LIM3_TRIAL_LAST=""
-    td="$(mktemp -d "${TMPDIR:-/tmp}/dovecot-lim3-trial.XXXXXX")" || return 1
-    chmod 0700 "$td"
+    dovecot_lim3_trial_path_reserve td || return 1
+    dovecot_lim3_trial_register "$td"
+    if ! mkdir -m 0700 "$td"; then
+        dovecot_lim3_trial_drop "$td"
+        return 1
+    fi
     cp -a "${DOVECOT_ETC}/." "$td/" || {
-        rm -rf "$td"
+        dovecot_lim3_trial_unregister "$td"
         return 1
     }
-    dovecot_lim3_trial_register "$td"
     DOVECOT_LIM3_TRIAL_LAST="$td"
     return 0
 }
