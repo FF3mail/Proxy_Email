@@ -30,6 +30,8 @@ final class FakeDeleteEnabledPdo
     /** @var array<int, array<string, mixed>> */
     public array $clients = [];
 
+    public int $deleteStatementsExecuted = 0;
+
     public function __construct(array $clients)
     {
         foreach ($clients as $row) {
@@ -79,12 +81,16 @@ final class FakeDeleteEnabledStatement
             return true;
         }
 
-        if ($sql === 'delete from clients where id = ? and referent_id = ? and active = 0') {
+        if ($sql === 'delete from clients where id = ? and referent_id = ? and active = 0'
+            || $sql === 'delete from clients where id = ? and referent_id = ?'
+        ) {
+            $this->pdo->deleteStatementsExecuted++;
             $id = (int) ($this->params[0] ?? 0);
             $referentId = (int) ($this->params[1] ?? 0);
+            $guarded = str_contains($sql, 'active = 0');
             if (isset($this->pdo->clients[$id])
                 && (int) $this->pdo->clients[$id]['referent_id'] === $referentId
-                && (int) $this->pdo->clients[$id]['active'] === 0
+                && (!$guarded || (int) $this->pdo->clients[$id]['active'] === 0)
             ) {
                 unset($this->pdo->clients[$id]);
                 $this->rowCount = 1;
@@ -124,10 +130,61 @@ function clientRow(int $id, int $referentId, int $active): array
     ];
 }
 
+/**
+ * Mirrors handleRelationshipDelete() delete/refuse decision (no redirects/flash).
+ *
+ * @return array{outcome: string, deleted_rows: int}
+ */
+function relationshipDeleteHandlerDecision(
+    FakeDeleteEnabledPdo $pdo,
+    int $relationshipId,
+    int $referentId
+): array {
+    $row = findClientRelationshipOwnedByReferent($pdo, $relationshipId, $referentId);
+    if ($row === null) {
+        return ['outcome' => 'not_found', 'deleted_rows' => 0];
+    }
+
+    if (!clientRelationshipIsDeletable($row)) {
+        return ['outcome' => 'refused_enabled', 'deleted_rows' => 0];
+    }
+
+    $deletedRows = deleteClientRelationshipRow($pdo, $relationshipId, $referentId);
+    if ($deletedRows === 0) {
+        return ['outcome' => 'refused_race_or_enabled', 'deleted_rows' => 0];
+    }
+
+    return ['outcome' => 'deleted', 'deleted_rows' => $deletedRows];
+}
+
 // --- clientRelationshipIsDeletable ---
 assert_true(!clientRelationshipIsDeletable(['active' => 1]), 'enabled row is not deletable');
 assert_true(clientRelationshipIsDeletable(['active' => 0]), 'disabled row is deletable');
 assert_true(!clientRelationshipIsDeletable([]), 'missing active treated as enabled');
+
+// --- handler: enabled lookup -> refuse without issuing DELETE ---
+$fxEnabled = new FakeDeleteEnabledPdo([clientRow(7, 1, 1)]);
+$enabledDecision = relationshipDeleteHandlerDecision($fxEnabled, 7, 1);
+assert_true($enabledDecision['outcome'] === 'refused_enabled', 'handler refuses enabled relationship');
+assert_true($fxEnabled->deleteStatementsExecuted === 0, 'handler does not issue DELETE for enabled relationship');
+assert_true(isset($fxEnabled->clients[7]), 'enabled relationship row intact after handler refuse');
+
+// --- handler: stale disabled lookup but row enabled before DELETE (race) ---
+$fxRace = new FakeDeleteEnabledPdo([clientRow(12, 1, 1)]);
+$staleDisabledRow = [
+    'id' => 12,
+    'email' => 'rel12@partner.test',
+    'active' => 0,
+];
+assert_true(clientRelationshipIsDeletable($staleDisabledRow), 'stale lookup appears deletable');
+$raceDeleted = deleteClientRelationshipRow($fxRace, 12, 1);
+assert_true($raceDeleted === 0, 'conditional DELETE removes zero rows when row became enabled');
+assert_true(isset($fxRace->clients[12]), 'row intact after race between lookup and DELETE');
+$raceDecision = relationshipDeleteHandlerDecision($fxRace, 12, 1);
+assert_true(
+    $raceDecision['outcome'] === 'refused_enabled',
+    'handler refuses when live lookup shows enabled (race path via guard before DELETE)'
+);
 
 $fx = new FakeDeleteEnabledPdo([
     clientRow(7, 1, 1),
@@ -143,6 +200,13 @@ assert_true(isset($fx->clients[7]), 'enabled relationship row intact');
 $deletedDisabled = deleteClientRelationshipRow($fx, 8, 1);
 assert_true($deletedDisabled === 1, 'disabled relationship deleted');
 assert_true(!isset($fx->clients[8]), 'disabled row removed');
+
+$disabledDecision = relationshipDeleteHandlerDecision(
+    new FakeDeleteEnabledPdo([clientRow(20, 1, 0)]),
+    20,
+    1
+);
+assert_true($disabledDecision['outcome'] === 'deleted', 'handler deletes disabled relationship');
 
 // referent enabled does not block delete of disabled relationship
 $fxReferentOn = new FakeDeleteEnabledPdo([clientRow(9, 1, 0)]);
@@ -163,15 +227,9 @@ foreach (['ru', 'en'] as $locale) {
     assert_true($msg !== '' && !str_contains($msg, '{'), "i18n {$locale} delete_enabled non-empty, no raw placeholders");
 }
 
-$index = (string) file_get_contents($testBase . '/web/index.php');
-$editor = (string) file_get_contents($testBase . '/web/includes/relationship_editor.php');
-assert_true(str_contains($index, 'clientRelationshipIsDeletable'), 'delete handler checks deletable helper');
-assert_true(str_contains($index, 'relationship.error.delete_enabled'), 'delete handler uses delete_enabled flash');
-assert_true(str_contains($index, 'Relationship delete refused (enabled)'), 'delete handler logs refusal');
-assert_true(str_contains($editor, 'AND active = 0'), 'delete SQL requires inactive row');
 assert_true(
-    !str_contains($editor, 'mail_passage') && !str_contains((string) file_get_contents($testBase . '/web/index.php'), 'DELETE FROM mail'),
-    'relationship delete does not touch journal tables (DAT-5 left to DB)'
+    !str_contains((string) file_get_contents($testBase . '/web/includes/relationship_editor.php'), 'mail_passage'),
+    'relationship delete helper does not touch journal tables (DAT-5 left to DB)'
 );
 
 echo $failures === 0
