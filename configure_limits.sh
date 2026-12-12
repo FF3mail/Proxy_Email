@@ -484,33 +484,25 @@ dovecot_lim3_trial_disarm_trap() {
     fi
 }
 
-dovecot_lim3_trial_suspend_int_term() {
-    if [[ "$DOVECOT_LIM3_TRIAL_TRAP_SET" -eq 1 ]]; then
-        trap '' INT TERM
-    fi
-}
-
-dovecot_lim3_trial_resume_int_term() {
-    if [[ "$DOVECOT_LIM3_TRIAL_TRAP_SET" -eq 1 ]]; then
-        trap 'dovecot_lim3_trial_on_int' INT
-        trap 'dovecot_lim3_trial_on_term' TERM
-    fi
-}
-
 dovecot_lim3_trial_register() {
     local td="$1"
     DOVECOT_LIM3_TRIAL_DIRS+=("$td")
 }
 
-dovecot_lim3_trial_unregister() {
+dovecot_lim3_trial_drop() {
     local td="$1" d
-    rm -rf "$td"
     local -a kept=()
     for d in "${DOVECOT_LIM3_TRIAL_DIRS[@]}"; do
         [[ "$d" == "$td" ]] && continue
         kept+=("$d")
     done
     DOVECOT_LIM3_TRIAL_DIRS=("${kept[@]}")
+}
+
+dovecot_lim3_trial_unregister() {
+    local td="$1" d
+    rm -rf "$td"
+    dovecot_lim3_trial_drop "$td"
 }
 
 dovecot_abs_to_trial_path() {
@@ -560,15 +552,10 @@ dovecot_mutate_candidate_file() {
 dovecot_trial_tree_new() {
     local td
     DOVECOT_LIM3_TRIAL_LAST=""
-    dovecot_lim3_trial_suspend_int_term
-    td="$(mktemp -d -u "${TMPDIR:-/tmp}/dovecot-lim3-trial.XXXXXX")" || {
-        dovecot_lim3_trial_resume_int_term
-        return 1
-    }
+    td="$(mktemp -d -u "${TMPDIR:-/tmp}/dovecot-lim3-trial.XXXXXX")" || return 1
     dovecot_lim3_trial_register "$td"
-    dovecot_lim3_trial_resume_int_term
     if ! mkdir -m 0700 "$td"; then
-        dovecot_lim3_trial_unregister "$td"
+        dovecot_lim3_trial_drop "$td"
         return 1
     fi
     cp -a "${DOVECOT_ETC}/." "$td/" || {
