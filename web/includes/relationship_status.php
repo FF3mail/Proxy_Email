@@ -421,7 +421,12 @@ function buildRelationshipStatusPageData(object $pdo, array $opts = []): array
         unset($row);
         $result['nonstandard_rows'] = $rows;
     } catch (Throwable $e) {
-        $result['error'] = $e->getMessage();
+        if (function_exists('writeLogThrowable')) {
+            writeLogThrowable('Relationship status journal query failed', $e);
+        }
+        $result['error'] = function_exists('__')
+            ? __('error.database_general')
+            : 'Database error';
     }
 
     return $result;

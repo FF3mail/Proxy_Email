@@ -354,6 +354,7 @@ return [
     'account.access_denied' => 'Access denied',
     'account.error.delete_bound' => 'The account is used by a relationship. Delete the relationship first, then the account.',
     'account.error.delete_failed' => 'Failed to delete the external account',
+    'account.error.duplicate_email' => 'This email address is already used by another external account.',
 
     'mail_encryption.ssl_implicit' => 'SSL/TLS (implicit)',
     'mail_encryption.starttls' => 'STARTTLS',
@@ -558,6 +559,7 @@ return [
     'error.oauth_blocked_host' => 'Forbidden hostname in {field}: {host}',
     'error.oauth_dns_failed' => 'Failed to resolve hostname {field}: {host}',
     'error.oauth_blocked_ip' => 'Forbidden IP for {field} ({host} → {ip}): private, loopback and metadata networks are not allowed',
+    'error.database_general' => 'A database error occurred. Try again or contact the administrator.',
 
     // PROMPT-69 — relationship routing observability (read-only)
     'observability.title' => 'Mail passage journal',
