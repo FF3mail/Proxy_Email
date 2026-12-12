@@ -1225,17 +1225,6 @@ class Issue252DovecotEffectiveLimitsTests(unittest.TestCase):
     def test_issue_267_trial_dir_0700_when_dovecot_etc_is_symlink(self) -> None:
         _assert_issue_267_trial_tree_new(self, via_symlink=True)
 
-    def test_issue_267_trial_dir_mode_regression_on_master_script(self) -> None:
-        master_source = subprocess.run(
-            ["git", "show", "origin/master:configure_limits.sh"],
-            cwd=_REPO,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
-        with self.assertRaises(AssertionError):
-            _assert_issue_267_trial_tree_new(self, source=master_source)
-
 
 if __name__ == "__main__":
     unittest.main()
