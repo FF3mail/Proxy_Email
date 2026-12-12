@@ -566,7 +566,7 @@ dovecot_mutate_candidate_file() {
 }
 
 dovecot_trial_tree_new() {
-    local td
+    local td entry
     DOVECOT_LIM3_TRIAL_LAST=""
     dovecot_lim3_trial_path_reserve td || return 1
     dovecot_lim3_trial_register "$td"
@@ -574,10 +574,15 @@ dovecot_trial_tree_new() {
         dovecot_lim3_trial_drop "$td"
         return 1
     fi
-    cp -a "${DOVECOT_ETC}/." "$td/" || {
-        dovecot_lim3_trial_unregister "$td"
-        return 1
-    }
+    shopt -s dotglob nullglob
+    for entry in "${DOVECOT_ETC}"/*; do
+        cp -a "$entry" "$td/" || {
+            shopt -u dotglob nullglob
+            dovecot_lim3_trial_unregister "$td"
+            return 1
+        }
+    done
+    shopt -u dotglob nullglob
     DOVECOT_LIM3_TRIAL_LAST="$td"
     return 0
 }

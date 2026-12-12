@@ -375,6 +375,26 @@ _CP_WRAPPER = textwrap.dedent(
     set -euo pipefail
     REAL_CP=/usr/bin/cp
     dest="${!#}"
+    if [[ -n "${DELTA_TEST_ISSUE_267_CHECK_MODE:-}" && "$dest" == *dovecot-lim3-trial.* ]]; then
+        marker="${DELTA_TEST_ISSUE_267_CP_STARTED:-}"
+        mode_fail="${DELTA_TEST_ISSUE_267_MODE_FAIL:-}"
+        "$REAL_CP" "$@" &
+        cp_pid=$!
+        if [[ -n "$marker" ]]; then
+            : >"$marker"
+        fi
+        while kill -0 "$cp_pid" 2>/dev/null; do
+            perm=$(stat -c '%a' "$dest" 2>/dev/null || true)
+            if [[ -n "$perm" && "$perm" != "700" ]]; then
+                if [[ -n "$mode_fail" ]]; then
+                    : >"$mode_fail"
+                fi
+            fi
+            sleep 0.01
+        done
+        wait "$cp_pid"
+        exit $?
+    fi
     if [[ -n "${DELTA_TEST_ISSUE_265_CP_HOLD:-}" && "$dest" == *dovecot-lim3-trial.* ]]; then
         marker="${DELTA_TEST_ISSUE_265_CP_STARTED:-}"
         "$REAL_CP" "$@" &
@@ -511,6 +531,101 @@ def _run_issue_265_trial_tree_signal(
 def _issue_265_tree_with_slow_copy(tree: Path) -> Path:
     (tree / "issue_265_slow_copy.bin").write_bytes(b"x" * (32 * 1024 * 1024))
     return tree
+
+
+def _issue_267_tree_layout(tree: Path, *, slow_copy: bool) -> Path:
+    tree.chmod(0o755)
+    (tree / ".hidden_issue_267").write_text("hidden\n", encoding="utf-8")
+    sub = tree / "issue_267_subdir"
+    sub.mkdir(exist_ok=True)
+    (sub / "nested.conf").write_text("x\n", encoding="utf-8")
+    sub.chmod(0o750)
+    if slow_copy:
+        (tree / "issue_267_slow_copy.bin").write_bytes(b"x" * (32 * 1024 * 1024))
+    return tree
+
+
+def _run_issue_267_trial_tree_new(
+    dovecot_etc: Path,
+    tmp: Path,
+    *,
+    source: str | None = None,
+    via_symlink: bool = False,
+) -> tuple[int, str, str, Path | None]:
+    bindir = _fixture_bin_dir(tmp, with_doveconf=False)
+    cp_wrapper = bindir / "cp"
+    cp_wrapper.write_text(_CP_WRAPPER, encoding="utf-8")
+    cp_wrapper.chmod(0o755)
+    etc_for_script = dovecot_etc
+    if via_symlink:
+        link = tmp / "dovecot_etc_symlink"
+        link.symlink_to(dovecot_etc.resolve(), target_is_directory=True)
+        etc_for_script = link
+    snippet = _extract_dovecot_lim3_snippet(
+        etc_for_script,
+        source=source,
+        functions=_CONFIGURE_LIMITS_DOVECOT_FUNCTIONS,
+    )
+    script = textwrap.dedent(f"""{snippet}\ndovecot_trial_tree_new\n""")
+    tdir = tmp / "tmpdir"
+    tdir.mkdir(exist_ok=True)
+    cp_started = tmp / "issue_267_cp_started"
+    mode_fail = tmp / "issue_267_mode_fail"
+    env = os.environ.copy()
+    env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
+    env["TMPDIR"] = str(tdir)
+    env["DELTA_TEST_ISSUE_267_CHECK_MODE"] = "1"
+    env["DELTA_TEST_ISSUE_267_CP_STARTED"] = str(cp_started)
+    env["DELTA_TEST_ISSUE_267_MODE_FAIL"] = str(mode_fail)
+    proc = subprocess.Popen(
+        [_bash(), "-c", script],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        if cp_started.is_file() and mode_fail.is_file():
+            proc.kill()
+            out, err = proc.communicate()
+            return 1, out, err, None
+        if proc.poll() is not None:
+            break
+        time.sleep(0.02)
+    try:
+        out, err = proc.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, err = proc.communicate()
+    trial_dirs = _trial_dirs_in(tdir)
+    trial = trial_dirs[0] if trial_dirs else None
+    rc = proc.returncode if proc.returncode is not None else -1
+    return rc, out, err, trial
+
+
+def _assert_issue_267_trial_tree_new(
+    self: unittest.TestCase,
+    *,
+    source: str | None = None,
+    via_symlink: bool = False,
+) -> None:
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        tree = _issue_267_tree_layout(_copy_fixture("F2", tmp), slow_copy=True)
+        rc, out, err, trial = _run_issue_267_trial_tree_new(
+            tree, tmp, source=source, via_symlink=via_symlink
+        )
+        mode_fail = tmp / "issue_267_mode_fail"
+        self.assertFalse(mode_fail.is_file(), msg=f"mode not 0700 during cp; stderr={err}")
+        self.assertEqual(rc, 0, msg=f"stdout={out} stderr={err}")
+        self.assertIsNotNone(trial)
+        assert trial is not None
+        self.assertEqual(stat.S_IMODE(trial.stat().st_mode), 0o700)
+        self.assertTrue((trial / ".hidden_issue_267").is_file())
+        nested = trial / "issue_267_subdir" / "nested.conf"
+        self.assertTrue(nested.is_file())
+        self.assertEqual(stat.S_IMODE((trial / "issue_267_subdir").stat().st_mode), 0o750)
 
 
 def _tree_digest(dovecot_etc: Path) -> str:
@@ -1103,6 +1218,23 @@ class Issue252DovecotEffectiveLimitsTests(unittest.TestCase):
                 to_process_group=False,
                 use_slow_copy=True,
             )
+
+    def test_issue_267_trial_dir_stays_0700_during_and_after_cp(self) -> None:
+        _assert_issue_267_trial_tree_new(self)
+
+    def test_issue_267_trial_dir_0700_when_dovecot_etc_is_symlink(self) -> None:
+        _assert_issue_267_trial_tree_new(self, via_symlink=True)
+
+    def test_issue_267_trial_dir_mode_regression_on_master_script(self) -> None:
+        master_source = subprocess.run(
+            ["git", "show", "origin/master:configure_limits.sh"],
+            cwd=_REPO,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        with self.assertRaises(AssertionError):
+            _assert_issue_267_trial_tree_new(self, source=master_source)
 
 
 if __name__ == "__main__":
