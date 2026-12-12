@@ -626,7 +626,7 @@ function handleReferentSave(): void
             $pdo->rollBack();
         }
 
-        writeLog('Referent save error: ' . $e->getMessage());
+        writeLogThrowable('Referent save error', $e);
 
         setFlash('error', exceptionUserMessage($e));
     }
@@ -1237,8 +1237,8 @@ function handleAccountSave(): void
         if ($pdo->inTransaction()) {
             $pdo->rollBack();
         }
-        mailboxVerifyLog('External account save error: ' . get_class($e));
-        setFlash('error', exceptionUserMessage($e));
+        writeLogThrowable('External account save error', $e);
+        setFlash('error', externalAccountSaveUserMessage($e));
     }
 
     $rid = (int) ($_POST['referent_id'] ?? 0);
@@ -1439,7 +1439,7 @@ function handleReferentDelete(): void
         $stmt = $pdo->prepare('DELETE FROM referents WHERE id = ?');
         $stmt->execute([$id]);
     } catch (PDOException $e) {
-        writeLog('Referent delete PDO error: ' . $e->getMessage());
+        writeLogThrowable('Referent delete PDO error', $e);
         if (referentDeleteBlockedByRelationships($e)) {
             setFlash('error', __('referent.error.delete_has_relationships'));
         } else {
@@ -2024,7 +2024,7 @@ function handleRelationshipSave(): void
             setFlash('success', __('relationship.saved'));
         }
     } catch (PDOException $e) {
-        writeLog('Relationship save PDO error: ' . $e->getMessage());
+        writeLogThrowable('Relationship save PDO error', $e);
         $sqlState = $e->errorInfo[0] ?? '';
         $driverCode = (int)($e->errorInfo[1] ?? 0);
         if ($sqlState === '23000' || $driverCode === 1062) {
@@ -2042,7 +2042,7 @@ function handleRelationshipSave(): void
             'id' => $id > 0 ? $id : null,
         ]));
     } catch (Throwable $e) {
-        writeLog('Relationship save error: ' . $e->getMessage());
+        writeLogThrowable('Relationship save error', $e);
         setFlash('error', exceptionUserMessage($e));
         if ((string) ($_POST['return_to'] ?? '') === 'referent_view') {
             redirectUsingReturnTo('referent_view', ['id' => $referentId], $referentId);
