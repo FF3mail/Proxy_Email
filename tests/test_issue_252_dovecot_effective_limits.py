@@ -46,6 +46,8 @@ _CONFIGURE_LIMITS_DOVECOT_FUNCTIONS = (
     "dovecot_lim3_trial_on_term",
     "dovecot_lim3_trial_arm_trap",
     "dovecot_lim3_trial_disarm_trap",
+    "dovecot_lim3_trial_suspend_int_term",
+    "dovecot_lim3_trial_resume_int_term",
     "dovecot_lim3_trial_register",
     "dovecot_lim3_trial_unregister",
     "dovecot_trial_tree_new",
@@ -56,6 +58,11 @@ _CONFIGURE_LIMITS_DOVECOT_FUNCTIONS = (
 
 _CONFIGURE_LIMITS_BASELINE_SHA256 = hashlib.sha256(CONFIGURE_LIMITS.read_bytes()).hexdigest()
 _OLD_A8F4CA9_DOVECOT_SOURCE_CACHE: str | None = None
+_CONFIGURE_LIMITS_DOVECOT_FUNCTIONS_UNFIXED_ISSUE_265 = tuple(
+    f
+    for f in _CONFIGURE_LIMITS_DOVECOT_FUNCTIONS
+    if f not in {"dovecot_lim3_trial_suspend_int_term", "dovecot_lim3_trial_resume_int_term"}
+)
 
 _CONFIGURE_LIMITS_DOVECOT_FUNCTIONS_AT_A8F4CA9 = (
     "is_configure_limits_backup_path",
@@ -326,6 +333,182 @@ def _run_configure_until_trial_then_signal(
         if proc.poll() is not None:
             break
         time.sleep(0.05)
+    try:
+        proc.communicate(timeout=35)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+    remaining = _trial_dirs_in(tdir)
+    return proc.returncode if proc.returncode is not None else -1, remaining
+
+
+_UNFIXED_ISSUE_265_CONFIGURE_LIMITS = Path("/tmp/issue_265_unfixed_configure_limits.sh")
+_ISSUE_265_MASTER_SHA = "3a6a7a800157c67bfbcf52ffdd5618d9f73d70ed"
+
+
+def _ensure_unfixed_issue_265_configure_limits() -> Path:
+    if not _UNFIXED_ISSUE_265_CONFIGURE_LIMITS.is_file():
+        raise unittest.SkipTest(
+            "missing unfixed configure_limits.sh copy at "
+            f"{_UNFIXED_ISSUE_265_CONFIGURE_LIMITS} (populate from "
+            f"origin/master at {_ISSUE_265_MASTER_SHA} before running issue #265 tests)"
+        )
+    return _UNFIXED_ISSUE_265_CONFIGURE_LIMITS
+
+
+_MKTEMP_WRAPPER = textwrap.dedent(
+    """\
+    #!/usr/bin/env bash
+    set -euo pipefail
+    REAL_MKTEMP=/usr/bin/mktemp
+    use_hold=0
+    for arg in "$@"; do
+        if [[ "$arg" == *dovecot-lim3-trial* ]]; then
+            use_hold=1
+        fi
+    done
+    if [[ -n "${DELTA_TEST_ISSUE_265_MKTEMP_HOLD:-}" && "$use_hold" -eq 1 ]]; then
+        trap 'exit 143' TERM INT
+        out="$("$REAL_MKTEMP" "$@")"
+        while [[ ! -f "${DELTA_TEST_ISSUE_265_MKTEMP_RELEASE:-/nonexistent}" ]]; do
+            sleep 0.01
+        done
+        printf '%s\\n' "$out"
+        exit 0
+    fi
+    exec "$REAL_MKTEMP" "$@"
+    """
+)
+
+_MKDIR_WRAPPER = textwrap.dedent(
+    """\
+    #!/usr/bin/env bash
+    set -euo pipefail
+    REAL_MKDIR=/usr/bin/mkdir
+    trial_path=""
+    for arg in "$@"; do
+        if [[ "$arg" == *dovecot-lim3-trial.* ]]; then
+            trial_path="$arg"
+        fi
+    done
+    if [[ -n "${DELTA_TEST_ISSUE_265_MKDIR_HOLD:-}" && -n "$trial_path" ]]; then
+        "$REAL_MKDIR" "$@"
+        exec sleep 3600
+    fi
+    exec "$REAL_MKDIR" "$@"
+    """
+)
+
+_CP_WRAPPER = textwrap.dedent(
+    """\
+    #!/usr/bin/env bash
+    set -euo pipefail
+    REAL_CP=/usr/bin/cp
+    dest="${!#}"
+    if [[ -n "${DELTA_TEST_ISSUE_265_CP_HOLD:-}" && "$dest" == *dovecot-lim3-trial.* ]]; then
+        marker="${DELTA_TEST_ISSUE_265_CP_STARTED:-}"
+        "$REAL_CP" "$@" &
+        cp_pid=$!
+        if [[ -n "$marker" ]]; then
+            : >"$marker"
+        fi
+        while kill -0 "$cp_pid" 2>/dev/null; do
+            sleep 0.02
+        done
+        wait "$cp_pid"
+        exit $?
+    fi
+    exec "$REAL_CP" "$@"
+    """
+)
+
+
+def _install_issue_265_path_wrappers(
+    bindir: Path,
+    tmp: Path,
+    *,
+    mktemp_hold: bool = False,
+    mkdir_hold: bool = False,
+    cp_hold: bool = False,
+) -> None:
+    def _write_wrapper(name: str, body: str) -> None:
+        path = bindir / name
+        path.write_text(body, encoding="utf-8")
+        path.chmod(0o755)
+
+    if mktemp_hold:
+        _write_wrapper("mktemp", _MKTEMP_WRAPPER)
+    if mkdir_hold:
+        _write_wrapper("mkdir", _MKDIR_WRAPPER)
+    if cp_hold:
+        _write_wrapper("cp", _CP_WRAPPER)
+        (tmp / "cp_started").parent.mkdir(parents=True, exist_ok=True)
+
+
+def _run_issue_265_trial_tree_signal(
+    dovecot_etc: Path,
+    tmp: Path,
+    sig: signal.Signals,
+    *,
+    source: str,
+    functions: tuple[str, ...] | None = None,
+    mktemp_hold: bool = False,
+    mkdir_hold: bool = False,
+    cp_hold: bool = False,
+    wait_for_cp_started: bool = False,
+) -> tuple[int, list[Path]]:
+    bindir = _fixture_bin_dir(tmp)
+    _install_issue_265_path_wrappers(
+        bindir,
+        tmp,
+        mktemp_hold=mktemp_hold,
+        mkdir_hold=mkdir_hold,
+        cp_hold=cp_hold,
+    )
+    snippet = _extract_dovecot_lim3_snippet(dovecot_etc, source=source, functions=functions)
+    script = textwrap.dedent(
+        f"""{snippet}
+        dovecot_lim3_trial_arm_trap
+        dovecot_trial_tree_new
+        """
+    )
+    env = os.environ.copy()
+    env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
+    env["DELTA_TEST_DOVECOT_CONF"] = str(dovecot_etc / "dovecot.conf")
+    env["DELTA_TEST_DOVECOT_ETC"] = str(dovecot_etc.resolve())
+    tdir = tmp / "tmpdir"
+    tdir.mkdir(exist_ok=True)
+    env["TMPDIR"] = str(tdir)
+    if mktemp_hold:
+        env["DELTA_TEST_ISSUE_265_MKTEMP_HOLD"] = "1"
+        env["DELTA_TEST_ISSUE_265_MKTEMP_RELEASE"] = str(tmp / "mktemp_release")
+    if mkdir_hold:
+        env["DELTA_TEST_ISSUE_265_MKDIR_HOLD"] = "1"
+        env["DELTA_TEST_ISSUE_265_MKDIR_RELEASE"] = str(tmp / "mkdir_release")
+    if cp_hold:
+        env["DELTA_TEST_ISSUE_265_CP_HOLD"] = "1"
+        env["DELTA_TEST_ISSUE_265_CP_RELEASE"] = str(tmp / "cp_release")
+        env["DELTA_TEST_ISSUE_265_CP_STARTED"] = str(tmp / "cp_started")
+    proc = subprocess.Popen(
+        [_bash(), "-c", script],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    cp_marker = tmp / "cp_started"
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        if wait_for_cp_started and cp_marker.is_file():
+            os.killpg(proc.pid, sig)
+            break
+        if not wait_for_cp_started and _trial_dirs_in(tdir):
+            os.killpg(proc.pid, sig)
+            break
+        if proc.poll() is not None:
+            break
+        time.sleep(0.02)
     try:
         proc.communicate(timeout=35)
     except subprocess.TimeoutExpired:
@@ -794,6 +977,93 @@ class Issue252DovecotEffectiveLimitsTests(unittest.TestCase):
                 rc != 143 or len(remaining) > 0,
                 msg=f"old code unexpectedly clean: rc={rc} trials={remaining}",
             )
+
+    @unittest.skipIf(platform.system() not in {"Linux", "Darwin"}, "signal delivery")
+    def test_issue_265_unfixed_sigterm_during_mktemp_leaves_trial_dir(self) -> None:
+        unfixed = _ensure_unfixed_issue_265_configure_limits()
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = _copy_fixture("F2", tmp)
+            rc, remaining = _run_issue_265_trial_tree_signal(
+                tree,
+                tmp,
+                signal.SIGTERM,
+                source=unfixed.read_text(encoding="utf-8"),
+                functions=_CONFIGURE_LIMITS_DOVECOT_FUNCTIONS_UNFIXED_ISSUE_265,
+                mktemp_hold=True,
+            )
+            self.assertGreater(len(remaining), 0, msg=f"expected leak on unfixed script rc={rc}")
+            if rc == 143:
+                self.assertGreater(len(remaining), 0)
+
+    @unittest.skipIf(platform.system() not in {"Linux", "Darwin"}, "signal delivery")
+    def test_issue_265_fixed_sigint_during_mkdir_cleans_trial_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = _copy_fixture("F2", tmp)
+            rc, remaining = _run_issue_265_trial_tree_signal(
+                tree,
+                tmp,
+                signal.SIGINT,
+                source=CONFIGURE_LIMITS.read_text(encoding="utf-8"),
+                mkdir_hold=True,
+            )
+            self.assertEqual(rc, 130, msg=f"remaining trial dirs: {remaining}")
+            self.assertEqual(remaining, [])
+
+    def _issue_265_tree_with_slow_copy(self, tmp: Path) -> Path:
+        tree = _copy_fixture("F2", tmp)
+        (tree / "issue_265_slow_copy.bin").write_bytes(b"x" * (32 * 1024 * 1024))
+        return tree
+
+    @unittest.skipIf(platform.system() not in {"Linux", "Darwin"}, "signal delivery")
+    def test_issue_265_unfixed_sigint_during_cp_leaves_trial_dir(self) -> None:
+        unfixed = _ensure_unfixed_issue_265_configure_limits()
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = self._issue_265_tree_with_slow_copy(tmp)
+            rc, remaining = _run_issue_265_trial_tree_signal(
+                tree,
+                tmp,
+                signal.SIGINT,
+                source=unfixed.read_text(encoding="utf-8"),
+                functions=_CONFIGURE_LIMITS_DOVECOT_FUNCTIONS_UNFIXED_ISSUE_265,
+                cp_hold=True,
+                wait_for_cp_started=True,
+            )
+            self.assertGreater(len(remaining), 0, msg=f"expected leak on unfixed script rc={rc}")
+
+    @unittest.skipIf(platform.system() not in {"Linux", "Darwin"}, "signal delivery")
+    def test_issue_265_fixed_sigint_during_cp_cleans_trial_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = self._issue_265_tree_with_slow_copy(tmp)
+            rc, remaining = _run_issue_265_trial_tree_signal(
+                tree,
+                tmp,
+                signal.SIGINT,
+                source=CONFIGURE_LIMITS.read_text(encoding="utf-8"),
+                cp_hold=True,
+                wait_for_cp_started=True,
+            )
+            self.assertEqual(rc, 130, msg=f"remaining trial dirs: {remaining}")
+            self.assertEqual(remaining, [])
+
+    @unittest.skipIf(platform.system() not in {"Linux", "Darwin"}, "signal delivery")
+    def test_issue_265_fixed_sigterm_during_cp_cleans_trial_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            tree = self._issue_265_tree_with_slow_copy(tmp)
+            rc, remaining = _run_issue_265_trial_tree_signal(
+                tree,
+                tmp,
+                signal.SIGTERM,
+                source=CONFIGURE_LIMITS.read_text(encoding="utf-8"),
+                cp_hold=True,
+                wait_for_cp_started=True,
+            )
+            self.assertEqual(rc, 143, msg=f"remaining trial dirs: {remaining}")
+            self.assertEqual(remaining, [])
 
 
 if __name__ == "__main__":
