@@ -377,10 +377,7 @@ function handleOperatorCreate(): void
         );
         $stmt->execute([$username, $hash]);
     } catch (PDOException $e) {
-        writeLogThrowable(
-            "Panel operator_create failed by master='{$masterUser}' target='{$username}'",
-            $e
-        );
+        writeLog("Panel operator_create failed by master='{$masterUser}' target='{$username}'");
         setFlash('error', __('operator.create_failed'));
         redirectTo('operator_list');
     }

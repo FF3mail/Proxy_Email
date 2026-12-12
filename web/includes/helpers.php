@@ -247,52 +247,6 @@ function sanitizeWebAdminLogMessage(string $message): string
 /**
  * Build message body plus SEC-14 operator login and client IP suffix (no timestamp).
  */
-/**
- * Remove credential-like fragments from text destined for web_admin.log (NFR-13).
- */
-function sanitizeSecretsInWebAdminLog(string $message): string
-{
-    $message = preg_replace(
-        '/\b(pass|password|passwd|pwd|secret|token|bearer|oauth)[=:\s]+\S+/i',
-        '$1=***',
-        $message
-    ) ?? $message;
-    $message = preg_replace(
-        '/\b[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/',
-        '[redacted-jwt]',
-        $message
-    ) ?? $message;
-
-    return $message;
-}
-
-/**
- * Detailed exception text for web_admin.log (class, SQLSTATE/driver code when PDO, message); secrets stripped.
- */
-function formatThrowableForWebAdminLog(Throwable $e): string
-{
-    $parts = [get_class($e)];
-    if ($e instanceof PDOException) {
-        $sqlState = (string) ($e->errorInfo[0] ?? '');
-        $driverCode = (int) ($e->errorInfo[1] ?? 0);
-        $parts[] = "sqlstate={$sqlState}";
-        $parts[] = "driver_code={$driverCode}";
-    }
-    $parts[] = $e->getMessage();
-
-    return sanitizeSecretsInWebAdminLog(implode(' ', $parts));
-}
-
-function writeLogThrowable(string $prefix, Throwable $e, ?string $actorLogin = null): void
-{
-    $detail = formatThrowableForWebAdminLog($e);
-    $prefix = rtrim($prefix);
-    if (!str_ends_with($prefix, ':')) {
-        $prefix .= ':';
-    }
-    writeLog($prefix . ' ' . $detail, $actorLogin);
-}
-
 function buildWebAdminLogLine(string $message, ?string $actorLogin = null): string
 {
     $message = sanitizeWebAdminLogMessage($message);

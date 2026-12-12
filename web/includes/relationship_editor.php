@@ -392,9 +392,7 @@ function deleteExternalAccountIfUnbound(object $pdo, int $accountId, int $refere
         return 'deleted';
     } catch (PDOException $e) {
         $sqlState = (string) ($e->errorInfo[0] ?? '');
-        if (function_exists('writeLogThrowable')) {
-            writeLogThrowable('External account delete PDO', $e);
-        } elseif (function_exists('writeLog')) {
+        if (function_exists('writeLog')) {
             writeLog('External account delete PDO: ' . $e->getMessage());
         }
         if ($sqlState === '23000') {

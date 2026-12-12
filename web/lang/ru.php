@@ -355,7 +355,6 @@ return [
     'account.access_denied' => 'Доступ запрещён',
     'account.error.delete_bound' => 'Аккаунт используется связью. Сначала удалите связь, затем аккаунт.',
     'account.error.delete_failed' => 'Не удалось удалить внешний аккаунт',
-    'account.error.duplicate_email' => 'Этот адрес электронной почты уже используется другим внешним аккаунтом.',
 
     'mail_encryption.ssl_implicit' => 'SSL/TLS (неявный)',
     'mail_encryption.starttls' => 'STARTTLS',
@@ -559,7 +558,6 @@ return [
     'error.oauth_blocked_host' => 'Запрещённый hostname в {field}: {host}',
     'error.oauth_dns_failed' => 'Не удалось разрешить hostname {field}: {host}',
     'error.oauth_blocked_ip' => 'Запрещённый IP-адрес для {field} ({host} → {ip}): частные, loopback и metadata-сети недопустимы',
-    'error.database_general' => 'Ошибка базы данных. Повторите попытку или обратитесь к администратору.',
 
     // PROMPT-69 — observability связей (только чтение)
     'observability.title' => 'Журнал прохождения писем',
