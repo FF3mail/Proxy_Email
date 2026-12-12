@@ -86,11 +86,13 @@ jobs:
                    tests/panel_referent_delete_restrict_test.php \
                    tests/panel_modal_dirty_test.php \
                    tests/panel_dashboard_world_clocks_test.php \
+                   tests/panel_external_account_delete_bound_test.php \
                    tests/panel_external_accounts_list_test.php \
                    tests/panel_internet_status_test.php \
                    tests/panel_issue82_layout_regression_test.php \
                    tests/panel_journal_logs_style_test.php \
                    tests/panel_mail_presets_test.php \
+                   tests/panel_relationship_delete_enabled_test.php \
                    tests/panel_relationship_path_guard_test.php \
                    tests/panel_relationship_routing_test.php \
                    tests/panel_routing_test.php \
