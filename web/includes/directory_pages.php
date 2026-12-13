@@ -399,12 +399,18 @@ function renderClientsDirectory(): void
                     $goto = 'index.php?action=referent_view&id=' . $refId . '&tab=clients';
                     $display = trim((string) ($row['display_name'] ?? ''));
                     $search = strtolower($ext . ' ' . $local . ' ' . $display . ' ' . $refName);
-                    $status = relationshipStatusLabel($row);
+                    $operational = relationshipOperationalStatus($row);
+                    $completeness = relationshipCompletenessLabel($row);
+                    $search = strtolower(
+                        $search . ' ' . $operational['label'] . ' ' . $completeness['label']
+                    );
                     ?>
                     <tr tabindex="0"
                         data-goto="<?= h($goto) ?>"
                         data-ref-name="<?= h($refName) ?>"
                         data-search="<?= h($search) ?>"
+                        data-status="<?= h($completeness['code']) ?>"
+                        data-operational="<?= h($operational['code']) ?>"
                         class="<?= $i === 0 ? 'pm-sel' : '' ?>">
                         <td><?php
                             renderClientDisplayCell(
@@ -415,13 +421,7 @@ function renderClientsDirectory(): void
                         <td class="pm-mono"><?= h($local !== '' ? $local : '—') ?></td>
                         <td><?= h($refName) ?></td>
                         <td>
-                            <?php if ((int) $row['active'] !== 1): ?>
-                                <span class="pm-chip pm-chip-off"><?= h(__('common.disabled')) ?></span>
-                            <?php elseif ($status['code'] === 'complete'): ?>
-                                <span class="pm-chip pm-chip-ok"><?= h(__('directory.status_complete')) ?></span>
-                            <?php else: ?>
-                                <span class="pm-chip pm-chip-warn"><?= h(__('directory.status_attention')) ?></span>
-                            <?php endif; ?>
+                            <?php renderRelationshipStatusMarks($row); ?>
                         </td>
                     </tr>
                 <?php endforeach; ?>

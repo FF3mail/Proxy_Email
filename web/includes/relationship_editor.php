@@ -165,11 +165,64 @@ function fetchLegacyRelationshipBacklog(PDO $pdo): array
 }
 
 /**
- * Human status label aligned with _VALID_RELATIONSHIP_WHERE field checks.
- *
- * @return array{code: string, label: string}
+ * referents.active for a relationship row (several query aliases).
  */
-function relationshipStatusLabel(array $row): array
+function relationshipRowReferentActive(array $row): bool
+{
+    if (array_key_exists('referent_active', $row)) {
+        return (int) $row['referent_active'] === 1;
+    }
+    if (array_key_exists('r_active', $row)) {
+        return (int) $row['r_active'] === 1;
+    }
+
+    return false;
+}
+
+/**
+ * ACT-12 operational status from clients.active and referents.active (display only).
+ *
+ * @return array{code: 'enabled'|'stopped'|'disabled', label: string}
+ */
+function relationshipOperationalStatus(array $row): array
+{
+    if ((int) ($row['active'] ?? 0) !== 1) {
+        return [
+            'code' => 'disabled',
+            'label' => __('relationship.operational.disabled'),
+        ];
+    }
+    if (relationshipRowReferentActive($row)) {
+        return [
+            'code' => 'enabled',
+            'label' => __('relationship.operational.enabled'),
+        ];
+    }
+
+    return [
+        'code' => 'stopped',
+        'label' => __('relationship.operational.stopped'),
+    ];
+}
+
+/**
+ * Chip CSS class for ACT-12 operational status.
+ */
+function relationshipOperationalStatusChipClass(string $code): string
+{
+    return match ($code) {
+        'enabled' => 'pm-chip pm-chip-ok',
+        'stopped' => 'pm-chip pm-chip-warn',
+        default => 'pm-chip pm-chip-off',
+    };
+}
+
+/**
+ * Routing completeness (legacy / missing fields / complete). Independent of ACT-12 switches.
+ *
+ * @return array{code: 'legacy'|'incomplete'|'complete', label: string}
+ */
+function relationshipCompletenessLabel(array $row): array
 {
     if (relationshipIsLegacyOnly($row)) {
         return [
@@ -180,12 +233,6 @@ function relationshipStatusLabel(array $row): array
 
     $missing = relationshipMissingFields($row);
     if ($missing === []) {
-        if ((int)($row['active'] ?? 0) !== 1) {
-            return [
-                'code' => 'inactive',
-                'label' => __('relationship.status_inactive_complete'),
-            ];
-        }
         return [
             'code' => 'complete',
             'label' => __('relationship.status_complete'),
@@ -203,6 +250,37 @@ function relationshipStatusLabel(array $row): array
             'fields' => implode(', ', $labels),
         ]),
     ];
+}
+
+/**
+ * @deprecated Use relationshipCompletenessLabel(); kept for callers that mean routing completeness.
+ *
+ * @return array{code: string, label: string}
+ */
+function relationshipStatusLabel(array $row): array
+{
+    return relationshipCompletenessLabel($row);
+}
+
+/**
+ * Echo ACT-12 status chip and optional completeness mark (when not complete).
+ */
+function renderRelationshipStatusMarks(array $row): void
+{
+    $operational = relationshipOperationalStatus($row);
+    $completeness = relationshipCompletenessLabel($row);
+    echo '<span class="' . h(relationshipOperationalStatusChipClass($operational['code'])) . '">';
+    echo h($operational['label']);
+    echo '</span>';
+    if ($completeness['code'] !== 'complete') {
+        echo ' <span class="pm-chip pm-chip-warn" data-rel-completeness="';
+        echo h($completeness['code']);
+        echo '">';
+        echo h($completeness['code'] === 'legacy'
+            ? __('directory.status_attention')
+            : $completeness['label']);
+        echo '</span>';
+    }
 }
 
 /**
@@ -248,10 +326,12 @@ function fetchRelationshipsForReferent(object $pdo, int $referentId): array
 {
     $stmt = $pdo->prepare(
         'SELECT c.*,
+                r.active AS referent_active,
                 ea.email AS ea_email,
                 ea.active AS ea_active,
                 ea.referent_id AS ea_referent_id
          FROM clients c
+         INNER JOIN referents r ON r.id = c.referent_id
          LEFT JOIN external_accounts ea ON ea.id = c.external_account_id
          WHERE c.referent_id = ?
          ORDER BY c.id'
@@ -909,9 +989,10 @@ function renderRelationshipListSection(int $referentId, string $context = 'form'
                     </thead>
                     <tbody>
                     <?php foreach ($rows as $row):
-                        $status = relationshipStatusLabel($row);
+                        $completeness = relationshipCompletenessLabel($row);
+                        $operational = relationshipOperationalStatus($row);
                         $legacy = relationshipIsLegacyOnly($row);
-                        $statusClass = match ($status['code']) {
+                        $statusClass = match ($completeness['code']) {
                             'complete' => 'text-green-700',
                             'incomplete' => 'text-amber-700',
                             'legacy' => 'text-slate-600',
@@ -926,7 +1007,8 @@ function renderRelationshipListSection(int $referentId, string $context = 'form'
                         );
                         ?>
                         <tr class="border-t" data-relationship-id="<?= (int)$row['id'] ?>"
-                            data-status="<?= h($status['code']) ?>">
+                            data-status="<?= h($completeness['code']) ?>"
+                            data-operational="<?= h($operational['code']) ?>">
                             <td class="px-3 py-2">
                                 <?php if ($legacy): ?>
                                     <span class="text-slate-500"><?= h(__('relationship.legacy_email')) ?>:</span>
@@ -953,7 +1035,7 @@ function renderRelationshipListSection(int $referentId, string $context = 'form'
                                     : h(__('relationship.active_no')) ?>
                             </td>
                             <td class="px-3 py-2 <?= $statusClass ?>" data-testid="relationship-status">
-                                <?= h($status['label']) ?>
+                                <?php renderRelationshipStatusMarks($row); ?>
                             </td>
                             <td class="px-3 py-2">
                                 <div class="flex flex-wrap gap-2">
