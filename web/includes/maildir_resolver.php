@@ -161,10 +161,6 @@ function assertResolvedMaildirPath(string $path, string $storageRoot): void
  */
 function resolveReferentMaildir(string $email): string
 {
-    if (function_exists('panelTestResolveReferentMaildir')) {
-        return panelTestResolveReferentMaildir($email);
-    }
-
     $email = normalizeReferentEmail($email);
     $parts = splitReferentMailboxEmail($email);
 

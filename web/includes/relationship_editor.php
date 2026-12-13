@@ -592,15 +592,17 @@ function parseRelationshipFormPost(array $post): array
 function resolveRelationshipClientMaildirForSave(
     string $postedMaildir,
     string $localClientEmail,
-    ?array $existing
+    ?array $existing,
+    ?callable $resolveMaildir = null
 ): string {
+    $resolveMaildir = $resolveMaildir ?? 'resolveReferentMaildir';
     $localClientEmail = normalizeRelationshipEmail($localClientEmail);
     $posted = normalizeRelationshipMaildirPath($postedMaildir);
 
     if ($existing !== null) {
         $prevClient = normalizeRelationshipEmail((string)($existing['local_client_email'] ?? ''));
         if ($localClientEmail !== $prevClient) {
-            return normalizeRelationshipMaildirPath(resolveReferentMaildir($localClientEmail));
+            return normalizeRelationshipMaildirPath($resolveMaildir($localClientEmail));
         }
 
         if ($posted !== '') {
@@ -612,14 +614,14 @@ function resolveRelationshipClientMaildirForSave(
             return $prevMaildir;
         }
 
-        return normalizeRelationshipMaildirPath(resolveReferentMaildir($localClientEmail));
+        return normalizeRelationshipMaildirPath($resolveMaildir($localClientEmail));
     }
 
     if ($posted !== '') {
         return $posted;
     }
 
-    return normalizeRelationshipMaildirPath(resolveReferentMaildir($localClientEmail));
+    return normalizeRelationshipMaildirPath($resolveMaildir($localClientEmail));
 }
 
 /**
