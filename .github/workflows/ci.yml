@@ -95,6 +95,7 @@ jobs:
                    tests/panel_relationship_delete_enabled_test.php \
                    tests/panel_relationship_path_guard_test.php \
                    tests/panel_relationship_routing_test.php \
+                   tests/panel_relationship_operational_status_test.php \
                    tests/panel_routing_test.php \
                    tests/panel_standalone_password_gate_test.php \
                    tests/panel_oauth_callback_ip_gate_test.php \

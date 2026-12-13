@@ -528,8 +528,6 @@ function renderReferentCardUi(): void
                         <tbody id="rel-tb">
                         <?php foreach ($relationships as $ri => $rel):
                             $legacy = relationshipIsLegacyOnly($rel);
-                            $missing = relationshipMissingFields($rel);
-                            $isComplete = !$legacy && $missing === [];
                             $ext = $legacy
                                 ? (string) $rel['email']
                                 : (string) ($rel['external_client_email'] ?? '');
@@ -555,13 +553,7 @@ function renderReferentCardUi(): void
                                 <td><?= h($legacy ? '—' : ((string) ($rel['local_client_email'] ?: '—'))) ?></td>
                                 <td><?= h($legacy ? '—' : ((string) ($rel['local_referent_email'] ?: '—'))) ?></td>
                                 <td>
-                                    <?php if ((int) $rel['active'] !== 1): ?>
-                                        <span class="pm-chip pm-chip-off">Отключена</span>
-                                    <?php elseif ($isComplete): ?>
-                                        <span class="pm-chip pm-chip-ok">Полная</span>
-                                    <?php else: ?>
-                                        <span class="pm-chip pm-chip-warn">Не заполнено</span>
-                                    <?php endif; ?>
+                                    <?php renderRelationshipStatusMarks($rel); ?>
                                 </td>
                             </tr>
                         <?php endforeach; ?>
