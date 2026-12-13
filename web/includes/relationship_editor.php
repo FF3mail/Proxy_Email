@@ -583,7 +583,8 @@ function parseRelationshipFormPost(array $post): array
 }
 
 /**
- * Resolve local_client_maildir for save: operator override, reuse when client unchanged, or vmail lookup.
+ * Resolve local_client_maildir for save (VAL-3): vmail lookup on new relationship or when
+ * local_client_email changes; reuse stored path when unchanged and form left blank.
  *
  * @param array{local_client_email?: string, local_client_maildir?: string}|null $existing
  * @throws ReferentMaildirException
@@ -591,22 +592,36 @@ function parseRelationshipFormPost(array $post): array
 function resolveRelationshipClientMaildirForSave(
     string $postedMaildir,
     string $localClientEmail,
-    ?array $existing
+    ?array $existing,
+    ?callable $resolveMaildir = null
 ): string {
+    $resolveMaildir = $resolveMaildir ?? 'resolveReferentMaildir';
+    $localClientEmail = normalizeRelationshipEmail($localClientEmail);
     $posted = normalizeRelationshipMaildirPath($postedMaildir);
+
+    if ($existing !== null) {
+        $prevClient = normalizeRelationshipEmail((string)($existing['local_client_email'] ?? ''));
+        if ($localClientEmail !== $prevClient) {
+            return normalizeRelationshipMaildirPath($resolveMaildir($localClientEmail));
+        }
+
+        if ($posted !== '') {
+            return $posted;
+        }
+
+        $prevMaildir = normalizeRelationshipMaildirPath((string)($existing['local_client_maildir'] ?? ''));
+        if ($prevMaildir !== '') {
+            return $prevMaildir;
+        }
+
+        return normalizeRelationshipMaildirPath($resolveMaildir($localClientEmail));
+    }
+
     if ($posted !== '') {
         return $posted;
     }
 
-    if ($existing !== null) {
-        $prevClient = normalizeRelationshipEmail((string)($existing['local_client_email'] ?? ''));
-        $prevMaildir = normalizeRelationshipMaildirPath((string)($existing['local_client_maildir'] ?? ''));
-        if ($localClientEmail === $prevClient && $prevMaildir !== '') {
-            return $prevMaildir;
-        }
-    }
-
-    return normalizeRelationshipMaildirPath(resolveReferentMaildir($localClientEmail));
+    return normalizeRelationshipMaildirPath($resolveMaildir($localClientEmail));
 }
 
 /**
