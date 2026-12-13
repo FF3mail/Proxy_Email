@@ -341,15 +341,16 @@ function renderLocalAccountsDirectory(): void
 /**
  * Clients directory — read-only relationships list.
  */
-function renderClientsDirectory(): void
+function renderClientsDirectory(?PDO $pdo = null): void
 {
-    $pdo = getPdo();
+    $pdo = $pdo ?? getPdo();
     $stmt = $pdo->query(
-        'SELECT c.id, c.active, c.email AS legacy_email, c.display_name,
-                c.external_client_email, c.local_client_email, c.local_referent_email,
-                c.referent_id, r.username AS referent_name, r.active AS referent_active
+        'SELECT c.*, c.email AS legacy_email,
+                r.username AS referent_name, r.active AS referent_active,
+                ea.active AS ea_active, ea.referent_id AS ea_referent_id
          FROM clients c
          INNER JOIN referents r ON r.id = c.referent_id
+         LEFT JOIN external_accounts ea ON ea.id = c.external_account_id
          ORDER BY r.username, c.id'
     );
     $rows = $stmt->fetchAll() ?: [];
