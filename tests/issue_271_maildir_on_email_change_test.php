@@ -9,11 +9,14 @@ require_once __DIR__ . '/../web/includes/i18n.php';
 initPanelI18n();
 require_once __DIR__ . '/../web/includes/relationship_editor.php';
 
+$failures = 0;
+
 function assert_true(bool $cond, string $msg): void
 {
+    global $failures;
     if (!$cond) {
-        fwrite(STDERR, "FAIL: {$msg}\n");
-        exit(1);
+        echo "FAIL: {$msg}\n";
+        $failures++;
     }
 }
 
@@ -21,30 +24,25 @@ function assert_throws_referent_maildir(callable $fn, string $msg): void
 {
     try {
         $fn();
-        fwrite(STDERR, "FAIL: {$msg} (expected ReferentMaildirException)\n");
-        exit(1);
+        assert_true(false, $msg . ' (expected ReferentMaildirException)');
     } catch (ReferentMaildirException $e) {
         assert_true($e->getTranslationKey() === 'referent.mailbox_not_found', $msg . ' exception key');
     }
 }
 
-/** @var array<string, string> */
-$panelTestVmailMap = [
+$vmail = [
     'client@local.test' => '/var/vmail/vmail1/local.test/c/l/i/client/Maildir',
     'other@local.test' => '/var/vmail/vmail1/local.test/o/t/h/other/Maildir',
     'brandnew@local.test' => '/var/vmail/vmail1/local.test/b/r/a/brandnew/Maildir',
 ];
 
-function panelTestResolveReferentMaildir(string $email): string
-{
-    global $panelTestVmailMap;
-    $email = strtolower(trim($email));
-    if (!isset($panelTestVmailMap[$email])) {
+$lookup = static function (string $email) use ($vmail): string {
+    if (!isset($vmail[$email])) {
         throw new ReferentMaildirException('referent.mailbox_not_found', ['email' => $email]);
     }
 
-    return $panelTestVmailMap[$email];
-}
+    return $vmail[$email];
+};
 
 $existing = [
     'local_client_email' => 'client@local.test',
@@ -54,7 +52,8 @@ $existing = [
 $resolved = resolveRelationshipClientMaildirForSave(
     '/var/vmail/vmail1/local.test/c/l/i/client/Maildir',
     'other@local.test',
-    $existing
+    $existing,
+    $lookup
 );
 assert_true(
     $resolved === '/var/vmail/vmail1/local.test/o/t/h/other/Maildir',
@@ -62,15 +61,16 @@ assert_true(
 );
 
 assert_throws_referent_maildir(
-    static fn (): string => resolveRelationshipClientMaildirForSave(
+    static fn () => resolveRelationshipClientMaildirForSave(
         '/var/vmail/vmail1/local.test/c/l/i/client/Maildir',
         'missing@local.test',
-        $existing
+        $existing,
+        $lookup
     ),
     'email changed to nonexistent mailbox blocks resolve'
 );
 
-$unchanged = resolveRelationshipClientMaildirForSave('', 'client@local.test', $existing);
+$unchanged = resolveRelationshipClientMaildirForSave('', 'client@local.test', $existing, $lookup);
 assert_true(
     $unchanged === '/var/vmail/vmail1/local.test/c/l/i/client/Maildir',
     'email unchanged: reuse stored maildir when form posts empty maildir'
@@ -79,14 +79,15 @@ assert_true(
 $postedWhileUnchanged = resolveRelationshipClientMaildirForSave(
     '/var/vmail/posted/Maildir',
     'client@local.test',
-    $existing
+    $existing,
+    $lookup
 );
 assert_true(
     $postedWhileUnchanged === '/var/vmail/posted/Maildir',
     'email unchanged: posted maildir still accepted'
 );
 
-$newRel = resolveRelationshipClientMaildirForSave('', 'brandnew@local.test', null);
+$newRel = resolveRelationshipClientMaildirForSave('', 'brandnew@local.test', null, $lookup);
 assert_true(
     $newRel === '/var/vmail/vmail1/local.test/b/r/a/brandnew/Maildir',
     'new relationship: resolve from mailbox when maildir not posted'
@@ -95,7 +96,8 @@ assert_true(
 $newRelPosted = resolveRelationshipClientMaildirForSave(
     '/var/vmail/manual/Maildir',
     'brandnew@local.test',
-    null
+    null,
+    $lookup
 );
 assert_true(
     $newRelPosted === '/var/vmail/manual/Maildir',
@@ -113,4 +115,8 @@ $collision = evaluateRelationshipMaildirPathCollision(
 );
 assert_true($collision !== null, 'collision check runs on newly resolved path after email change');
 
+if ($failures > 0) {
+    echo "RESULT: {$failures} failure(s)\n";
+    exit(1);
+}
 echo "OK: issue #271 maildir on email change checks passed\n";
