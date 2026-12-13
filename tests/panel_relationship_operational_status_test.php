@@ -116,6 +116,56 @@ assert_true(
     'fetchRelationshipsForReferent loads referent_active'
 );
 
+// --- clients directory: real render over SQLite, so missing SELECT columns are caught ---
+$db = new PDO('sqlite::memory:');
+$db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$db->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+$db->exec('CREATE TABLE referents (id INTEGER PRIMARY KEY, username TEXT, active INTEGER)');
+$db->exec('CREATE TABLE external_accounts (id INTEGER PRIMARY KEY, referent_id INTEGER, email TEXT, active INTEGER)');
+$db->exec('CREATE TABLE clients (id INTEGER PRIMARY KEY, referent_id INTEGER, active INTEGER, email TEXT,
+    display_name TEXT, external_client_email TEXT, local_client_email TEXT, local_referent_email TEXT,
+    local_client_maildir TEXT, external_account_id INTEGER)');
+$db->exec("INSERT INTO referents VALUES (10, 'ref', 1)");
+$db->exec("INSERT INTO external_accounts VALUES (5, 10, 'ea@example.com', 1)");
+$db->exec("INSERT INTO clients VALUES (1, 10, 1, '', '', 'full@example.com', 'lc@example.test',
+    'lr@example.test', '/var/vmail/a/Maildir', 5)");
+$db->exec("INSERT INTO clients VALUES (2, 10, 1, '', '', 'part@example.com', 'lc2@example.test',
+    'lr@example.test', '', 5)");
+
+function renderHeader(string $title): void
+{
+}
+function renderFooter(): void
+{
+}
+
+require_once $testBase . '/web/includes/panel_modals.php';
+require_once $testBase . '/web/includes/client_display.php';
+require_once $testBase . '/web/includes/directory_pages.php';
+setPanelLang('ru');
+ob_start();
+renderClientsDirectory($db);
+$page = (string) ob_get_clean();
+
+preg_match_all('/<tr tabindex="0".*?<\/tr>/s', $page, $m);
+$byAddress = [];
+foreach ($m[0] as $tr) {
+    $byAddress[str_contains($tr, 'full@example.com') ? 'full' : 'part'] = $tr;
+}
+assert_true(count($byAddress) === 2, 'directory renders both relationships');
+assert_true(
+    isset($byAddress['full']) && !str_contains($byAddress['full'], 'data-rel-completeness'),
+    'directory: complete relationship has no completeness mark'
+);
+assert_true(
+    isset($byAddress['part']) && str_contains($byAddress['part'], 'data-rel-completeness="incomplete"'),
+    'directory: incomplete relationship is marked'
+);
+assert_true(
+    isset($byAddress['full']) && str_contains($byAddress['full'], __('relationship.operational.enabled')),
+    'directory: complete relationship shows the ACT-12 status'
+);
+
 if ($failures > 0) {
     echo "\n{$failures} check(s) failed\n";
     exit(1);
