@@ -1688,6 +1688,38 @@ class MailHandler:
                         plan, False, source_message_id=source_message_id
                     )
                 reason = inbound_class.reason or 'zero_attachments'
+                if reason == 'signed_or_encrypted':
+                    try:
+                        journal_skipped(
+                            self._passage_journal,
+                            direction=DIRECTION_INBOUND,
+                            disposal_reason=reason,
+                            referent_name=plan.referent_name
+                            or referent_data.get('username'),
+                            client_name=plan.client_name,
+                            local_mailbox=plan.local_mailbox
+                            or plan.local_target_email,
+                            external_mailbox=plan.external_mailbox
+                            or from_addr
+                            or None,
+                            received_at=received_at,
+                            source_message_id=source_message_id,
+                            detail=inbound_class.detail,
+                        )
+                    except Exception as exc:
+                        logger.error(
+                            '[MAIL_DISPOSAL] journal write failed — not marking Seen: %s',
+                            exc,
+                        )
+                        return finalize_inbound_process_result(
+                            plan, False, source_message_id=source_message_id
+                        )
+                    return finalize_inbound_process_result(
+                        plan,
+                        False,
+                        source_message_id=source_message_id,
+                        leave_seen_undelivered=True,
+                    )
                 logger.info(
                     '[MAIL_DISPOSAL] inbound invalid attachment reason=%s account=%s '
                     'detail=%s',

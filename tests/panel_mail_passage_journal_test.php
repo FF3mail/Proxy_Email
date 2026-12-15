@@ -527,6 +527,10 @@ foreach ($reasonCodes as $code) {
     assert_true($en !== '' && $en !== $code, "en reason for $code");
     assert_true($en !== $ruReasons[$code], "ru/en reason differ for $code");
 }
+assert_true(
+    disposalReasonLabel('signed_or_encrypted') === 'Signed or encrypted message not accepted',
+    'en signed_or_encrypted label'
+);
 foreach ($eventCodes as $code) {
     $en = passageEventTypeLabel($code);
     assert_true($en !== '' && $en !== $code, "en event for $code");

@@ -273,6 +273,7 @@ def finalize_inbound_process_result(
     dispose_imap: bool = False,
     source_message_id: Optional[str] = None,
     partial_inbound_extraction: bool = False,
+    leave_seen_undelivered: bool = False,
 ) -> InboundProcessResult:
     if plan.lookup_error:
         return InboundProcessResult(
@@ -291,6 +292,17 @@ def finalize_inbound_process_result(
             smtp_error=smtp_error or plan.skip_reason,
             dispose_imap=True,
             source_message_id=source_message_id,
+        )
+    if leave_seen_undelivered:
+        # Signed/encrypted inbound: one journal row already written; \Seen, no delete.
+        return InboundProcessResult(
+            mark_imap_seen=True,
+            local_delivered=False,
+            plan=plan,
+            smtp_error=smtp_error,
+            dispose_imap=False,
+            source_message_id=source_message_id,
+            reprocess_on_delete_failure=False,
         )
     if plan.skip_reason in (SKIP_NO_RELATIONSHIP, SKIP_RELATIONSHIP_INACTIVE):
         # no_match: caller journals and sets dispose_imap=True.

@@ -40,7 +40,9 @@ _SIGNED_ENCRYPTED_TYPES = frozenset(
         'multipart/signed',
         'multipart/encrypted',
         'application/pkcs7-mime',
+        'application/x-pkcs7-mime',
         'application/pkcs7-signature',
+        'application/x-pkcs7-signature',
         'application/pgp-encrypted',
         'application/pgp-signature',
     }
@@ -264,16 +266,25 @@ def _parse_message(raw_bytes: bytes) -> Message:
         raise MessageRebuildError('malformed_mime') from exc
 
 
-def _reject_signed_or_encrypted(msg: Message) -> None:
+def message_is_signed_or_encrypted(msg: Message) -> bool:
+    """Top-level type or a direct child is signed or encrypted (inbound and rebuild)."""
     content_type = (msg.get_content_type() or '').lower()
     if content_type in _SIGNED_ENCRYPTED_TYPES:
-        raise MessageRebuildError('signed_or_encrypted')
+        return True
     if msg.is_multipart():
-        for part in msg.get_payload():
-            if isinstance(part, Message):
-                part_type = (part.get_content_type() or '').lower()
-                if part_type in _SIGNED_ENCRYPTED_TYPES:
-                    raise MessageRebuildError('signed_or_encrypted')
+        payload = msg.get_payload()
+        if isinstance(payload, list):
+            for part in payload:
+                if isinstance(part, Message):
+                    part_type = (part.get_content_type() or '').lower()
+                    if part_type in _SIGNED_ENCRYPTED_TYPES:
+                        return True
+    return False
+
+
+def _reject_signed_or_encrypted(msg: Message) -> None:
+    if message_is_signed_or_encrypted(msg):
+        raise MessageRebuildError('signed_or_encrypted')
 
 
 def _enumerate_attachable_parts_shared(

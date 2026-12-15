@@ -51,6 +51,7 @@ DISPOSAL_SUBJECT = 'subject_mismatch'
 DISPOSAL_TOO_MANY = 'too_many_attachments'
 DISPOSAL_MISSING_FILENAME = 'missing_filename'
 DISPOSAL_NESTED_MESSAGE = 'nested_message'
+DISPOSAL_SIGNED_OR_ENCRYPTED = 'signed_or_encrypted'
 
 NESTED_POLICY_ERROR = 'error'
 NESTED_POLICY_OPAQUE = 'opaque'
@@ -500,7 +501,8 @@ def classify_inbound_attachments(
     """
     PROMPT-79.2d/e inbound single decision point.
 
-    Check order: N=0 → zero; N>20 → too_many; subject (D7/E2); extension /
+    Check order: signed/encrypted (top-level or direct child) → invalid;
+    N=0 → zero; N>20 → too_many; subject (D7/E2); extension /
     missing_filename filter; nothing deliverable → missing_filename or
     disallowed_extension.
     """
@@ -510,6 +512,16 @@ def classify_inbound_attachments(
     )
     try:
         msg = email.message_from_bytes(raw_bytes, policy=policy.default)
+        from message_rebuild import message_is_signed_or_encrypted
+
+        if message_is_signed_or_encrypted(msg):
+            return InboundAttachmentClassification(
+                status='invalid',
+                reason=DISPOSAL_SIGNED_OR_ENCRYPTED,
+                detail=truncate_detail(
+                    'content_type=%s' % (msg.get_content_type() or '')
+                ),
+            )
         attachments = enumerate_attachable_parts(
             msg, nested_policy=NESTED_POLICY_OPAQUE
         )
