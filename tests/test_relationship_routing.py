@@ -208,6 +208,25 @@ class ProcessResultTest(unittest.TestCase):
         self.assertTrue(result.dispose_imap)
         self.assertFalse(result.mark_imap_seen)
 
+    def test_partial_inbound_extraction_marks_seen_not_dispose(self) -> None:
+        from relationship_routing import InboundDeliveryPlan
+
+        plan = InboundDeliveryPlan(
+            mode=InboundRoutingMode.RELATIONSHIP_LIVE,
+            local_rcpts=['local@example.test'],
+            mail_from='local@example.test',
+            relationship_id=5,
+        )
+        result = finalize_inbound_process_result(
+            plan,
+            True,
+            partial_inbound_extraction=True,
+            source_message_id='<mid@test>',
+        )
+        self.assertTrue(result.mark_imap_seen)
+        self.assertFalse(result.dispose_imap)
+        self.assertFalse(result.reprocess_on_delete_failure)
+
     def test_live_error_no_seen(self) -> None:
         from relationship_routing import InboundDeliveryPlan
 
