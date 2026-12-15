@@ -272,6 +272,7 @@ def finalize_inbound_process_result(
     *,
     dispose_imap: bool = False,
     source_message_id: Optional[str] = None,
+    partial_inbound_extraction: bool = False,
 ) -> InboundProcessResult:
     if plan.lookup_error:
         return InboundProcessResult(
@@ -305,6 +306,18 @@ def finalize_inbound_process_result(
             source_message_id=source_message_id,
         )
     if smtp_delivered:
+        if partial_inbound_extraction:
+            # DEV-22: deliverable parts went out; skipped parts are in the
+            # journal; keep the source in the external mailbox with \Seen.
+            return InboundProcessResult(
+                mark_imap_seen=True,
+                local_delivered=True,
+                plan=plan,
+                smtp_error=smtp_error,
+                dispose_imap=False,
+                source_message_id=source_message_id,
+                reprocess_on_delete_failure=False,
+            )
         # INB-3 / INB-9: journal rows are already written by the caller.
         # Delete the source; a delete failure is retried (duplicate delivery
         # allowed, INB-8) until INBOUND_DELETE_FAILURE_MAX.

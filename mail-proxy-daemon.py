@@ -1521,15 +1521,33 @@ class MailHandler:
                             ):
                                 self._clear_imap_size_skip_entry(account_id, uid, seq)
                         elif result.mark_imap_seen:
-                            if uid:
-                                self._uid_store(mail, uid, '+FLAGS', '\\Seen')
-                            else:
+                            account_email = str(acc.get('email') or '')
+                            if not uid:
                                 logger.error(
-                                    '[INB-3] no UID — not marking Seen '
-                                    'account_id=%s',
+                                    '[INB-3] no UID for partial delivery '
+                                    'account=%s account_id=%s '
+                                    'source_message_id=%s — not marking Seen',
+                                    account_email,
                                     account_id,
+                                    result.source_message_id or '(none)',
                                 )
-                            self._clear_imap_size_skip_entry(account_id, uid, seq)
+                            elif not self._uid_store(
+                                mail, uid, '+FLAGS', '\\Seen'
+                            ):
+                                logger.error(
+                                    '[INB-3] UID STORE Seen failed account=%s '
+                                    'account_id=%s uid=%s '
+                                    'source_message_id=%s — message left '
+                                    'UNSEEN',
+                                    account_email,
+                                    account_id,
+                                    uid,
+                                    result.source_message_id or '(none)',
+                                )
+                            else:
+                                self._clear_imap_size_skip_entry(
+                                    account_id, uid, seq
+                                )
                     finally:
                         if temp_path is not None and temp_path.exists():
                             try:
@@ -1815,11 +1833,15 @@ class MailHandler:
                 source_message_id=source_message_id,
                 approved_part_indexes=inbound_class.deliver_indexes,
             )
+            partial_extraction = delivered and any(
+                part.verdict == VERDICT_SKIP for part in inbound_class.parts
+            )
             return finalize_inbound_process_result(
                 plan,
                 delivered,
                 smtp_error=smtp_error,
                 source_message_id=source_message_id,
+                partial_inbound_extraction=partial_extraction,
             )
         except Exception as e:
             logger.error(f"Local SMTP delivery failed: {e}")
