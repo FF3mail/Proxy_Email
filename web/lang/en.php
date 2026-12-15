@@ -618,6 +618,7 @@ return [
     'observability.reason.too_many_attachments' => 'Too many attachments (>20)',
     'observability.reason.missing_filename' => 'Attachment without a filename',
     'observability.reason.nested_message' => 'Nested message (message/rfc822) not accepted',
+    'observability.reason.signed_or_encrypted' => 'Signed or encrypted message not accepted',
 
     'observability.passage_outbound' => 'Mail from “{referent}” for “{client}” received at {local} at {received}, sent to {external} at {action}',
     'observability.passage_inbound' => 'Mail from “{client}” for “{referent}” received at {external} at {received}, delivered to {local} at {action}',

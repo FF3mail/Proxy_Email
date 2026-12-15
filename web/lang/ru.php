@@ -618,6 +618,7 @@ return [
     'observability.reason.too_many_attachments' => 'Слишком много вложений (>20)',
     'observability.reason.missing_filename' => 'Вложение без имени файла',
     'observability.reason.nested_message' => 'Вложенное письмо (message/rfc822) не принимается',
+    'observability.reason.signed_or_encrypted' => 'Подписанное или зашифрованное письмо не принимается',
 
     'observability.passage_outbound' => 'Письмо от «{referent}» для «{client}» получено на {local} в {received}, отправлено на {external} в {action}',
     'observability.passage_inbound' => 'Письмо от «{client}» для «{referent}» получено на {external} в {received}, доставлено на {local} в {action}',

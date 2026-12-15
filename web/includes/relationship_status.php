@@ -22,6 +22,7 @@ const PANEL_DISPOSAL_REASON_CODES = [
     'too_many_attachments',
     'missing_filename',
     'nested_message',
+    'signed_or_encrypted',
 ];
 
 const PANEL_TAB_PASSAGE = 'passage';
