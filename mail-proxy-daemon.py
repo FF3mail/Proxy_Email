@@ -1324,7 +1324,10 @@ class MailHandler:
             imap_encryption = acc.get('imap_encryption')
             if imap_encryption == 'ssl':
                 mail = imaplib.IMAP4_SSL(
-                    acc['imap_host'], int(acc['imap_port']), timeout=IMAP_TIMEOUT
+                    acc['imap_host'],
+                    int(acc['imap_port']),
+                    timeout=IMAP_TIMEOUT,
+                    ssl_context=ssl.create_default_context(),
                 )
             elif imap_encryption == 'tls':
                 mail = imaplib.IMAP4(
@@ -2332,7 +2335,7 @@ class MailHandler:
                             server.quit()
                             return False
                     if server.has_extn('STARTTLS'):
-                        server.starttls()
+                        server.starttls(context=ssl.create_default_context())
                         server.ehlo()
                 elif smtp_encryption == 'none':
                     server = smtplib.SMTP(
