@@ -14,10 +14,6 @@ function panelReturnFields(int $referentId, string $tab): void
 }
 
 /**
- * @param array<string, mixed> $account external_accounts row (+ optional expires_at)
- * @return array<string, mixed>
- */
-/**
  * SEC-5 — external account username for autocomplete seeds (skip empty only).
  */
 function referentCardExternalUsernameAutocompleteValue(?string $username): ?string
@@ -29,6 +25,10 @@ function referentCardExternalUsernameAutocompleteValue(?string $username): ?stri
     return $username;
 }
 
+/**
+ * @param array<string, mixed> $account external_accounts row (+ optional expires_at)
+ * @return array<string, mixed>
+ */
 function referentCardExternalAccountPayload(array $account): array
 {
     return [

@@ -1388,7 +1388,6 @@ class MailHandler:
             if not self._validate_account_settings(acc, 'imap_encryption', 'IMAP'):
                 return
             plain_login: Optional[str] = None
-            plain_password: Optional[str] = None
             if acc.get('auth_type') != 'oauth2':
                 plain_login = self._plain_auth_login(acc)
                 if self._imap_login_username_forbidden(plain_login):
@@ -1398,7 +1397,6 @@ class MailHandler:
                         acc['email'],
                     )
                     return
-                plain_password = self._plain_auth_password(acc)
             imap_encryption = acc.get('imap_encryption')
             if imap_encryption == 'ssl':
                 mail = imaplib.IMAP4_SSL(
@@ -1438,7 +1436,8 @@ class MailHandler:
                     ).encode('utf-8')
                 )
             else:
-                assert plain_login is not None and plain_password is not None
+                assert plain_login is not None
+                plain_password = self._plain_auth_password(acc)
                 mail.login(
                     self._imap_login_username_for_wire(plain_login),
                     plain_password,
