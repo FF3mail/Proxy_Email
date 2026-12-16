@@ -88,6 +88,7 @@ jobs:
                    tests/panel_dashboard_world_clocks_test.php \
                    tests/panel_external_account_delete_bound_test.php \
                    tests/panel_external_accounts_list_test.php \
+                   tests/panel_external_account_sec5_notrim_test.php \
                    tests/panel_internet_status_test.php \
                    tests/panel_issue82_layout_regression_test.php \
                    tests/panel_journal_logs_style_test.php \

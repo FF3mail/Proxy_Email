@@ -954,7 +954,8 @@ function handleAccountSave(): void
         redirectTo('dashboard');
     }
 
-    $username = trim((string)($_POST['username'] ?? ''));
+    $accountCredentials = mailboxVerifyExternalAccountLoginPasswordFromPost($_POST);
+    $username = $accountCredentials['username'];
     $imapHost = trim((string)($_POST['imap_host'] ?? ''));
     $imapPort = (int)($_POST['imap_port'] ?? 993);
     $imapEncryption = $_POST['imap_encryption'] ?? 'ssl';
@@ -965,7 +966,7 @@ function handleAccountSave(): void
     $provider = trim((string)($_POST['provider'] ?? ''));
     $clientId = trim((string)($_POST['client_id'] ?? ''));
     $clientSecret = trim((string)($_POST['client_secret'] ?? ''));
-	$password = trim((string)($_POST['password'] ?? ''));
+	$password = $accountCredentials['password'];
     $active = isset($_POST['active']) ? 1 : 0;
 
     $passwordEnc = null;

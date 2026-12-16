@@ -475,7 +475,7 @@ function renderReferentCardUi(): void
                         <tbody>
                         <?php foreach ($externalAccounts as $ei => $acc):
                             $payload = referentCardExternalAccountPayload($acc);
-                            $login = trim((string) ($acc['username'] ?? '')) !== ''
+                            $login = (string) ($acc['username'] ?? '') !== ''
                                 ? (string) $acc['username']
                                 : (string) $acc['email'];
                             ?>
