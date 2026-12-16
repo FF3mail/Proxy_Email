@@ -866,6 +866,15 @@ class MailHandler:
             return acc['email']
         return str(username)
 
+    @staticmethod
+    def _imap_login_username_for_wire(username: str) -> str:
+        """IMAP quoted string for LOGIN user (imaplib quotes password only)."""
+        return '"' + username.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+    @staticmethod
+    def _imap_login_username_forbidden(username: str) -> bool:
+        return '\r' in username or '\n' in username or '\x00' in username
+
     def _plain_auth_password(self, acc: Dict[str, Any]) -> str:
         """Расшифровывает password_enc из схемы external_accounts."""
         password_enc = acc.get('password_enc')
@@ -1378,6 +1387,18 @@ class MailHandler:
         try:
             if not self._validate_account_settings(acc, 'imap_encryption', 'IMAP'):
                 return
+            plain_login: Optional[str] = None
+            plain_password: Optional[str] = None
+            if acc.get('auth_type') != 'oauth2':
+                plain_login = self._plain_auth_login(acc)
+                if self._imap_login_username_forbidden(plain_login):
+                    logger.error(
+                        'IMAP LOGIN skipped for account %s: username contains '
+                        'forbidden control characters',
+                        acc['email'],
+                    )
+                    return
+                plain_password = self._plain_auth_password(acc)
             imap_encryption = acc.get('imap_encryption')
             if imap_encryption == 'ssl':
                 mail = imaplib.IMAP4_SSL(
@@ -1417,9 +1438,11 @@ class MailHandler:
                     ).encode('utf-8')
                 )
             else:
-                login = self._plain_auth_login(acc)
-                decrypted_pass = self._plain_auth_password(acc)
-                mail.login(login, decrypted_pass)
+                assert plain_login is not None and plain_password is not None
+                mail.login(
+                    self._imap_login_username_for_wire(plain_login),
+                    plain_password,
+                )
             mail.select('INBOX')
             # UID SEARCH so later EXPUNGE cannot renumber the rest of this poll.
             status, response = mail.uid('SEARCH', None, 'UNSEEN')

@@ -17,6 +17,18 @@ function panelReturnFields(int $referentId, string $tab): void
  * @param array<string, mixed> $account external_accounts row (+ optional expires_at)
  * @return array<string, mixed>
  */
+/**
+ * SEC-5 — external account username for autocomplete seeds (skip empty only).
+ */
+function referentCardExternalUsernameAutocompleteValue(?string $username): ?string
+{
+    if ($username === null || $username === '') {
+        return null;
+    }
+
+    return $username;
+}
+
 function referentCardExternalAccountPayload(array $account): array
 {
     return [
@@ -113,12 +125,14 @@ function fetchReferentCardEmailSuggestions(PDO $pdo, int $referentId, int $limit
         );
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
             $email = trim((string) ($row['email'] ?? ''));
-            $user = trim((string) ($row['username'] ?? ''));
+            $user = referentCardExternalUsernameAutocompleteValue(
+                array_key_exists('username', $row) ? (string) ($row['username'] ?? '') : null
+            );
             if ($email !== '') {
                 $eaEmails[] = $email;
                 $eaUsernames[] = $email; // username often equals email
             }
-            if ($user !== '') {
+            if ($user !== null) {
                 $eaUsernames[] = $user;
             }
         }

@@ -47,6 +47,10 @@ def _b64_cred(payload: str) -> str:
     return base64.b64decode(payload).decode('utf-8')
 
 
+def _imap_quote(username: str) -> str:
+    return '"' + username.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
 _LOGIN_SPACED = _b64_cred('IFMgdXNlciA=')
 _PASS_SPACED = _b64_cred('IHAgYXNzIA==')
 _PASS_DECRYPTED = _b64_cred('IHAgc2VjcmV0IA==')
@@ -140,9 +144,9 @@ class Sec5PollImapLoginIntegrationTests(unittest.TestCase):
         task = self.mpd.ImapTask({'id': 1, 'username': 'ref'}, acc)
         with patch.object(self.mpd.imaplib, 'IMAP4_SSL', return_value=_FakeImap()):
             handler.poll_external_imap(task)
-        self.assertEqual(captured.get('user'), login_user)
+        self.assertEqual(captured.get('user'), _imap_quote(login_user))
         self.assertEqual(captured.get('password'), login_pass)
-        self.assertEqual(len(captured.get('user', '')), len(login_user))
+        self.assertEqual(len(captured.get('user', '')), len(_imap_quote(login_user)))
         self.assertEqual(len(captured.get('password', '')), len(login_pass))
 
 

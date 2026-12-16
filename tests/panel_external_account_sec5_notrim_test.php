@@ -13,6 +13,7 @@ require_once $testBase . '/web/includes/i18n.php';
 initPanelI18n();
 require_once $testBase . '/web/includes/mailbox_verify.php';
 require_once $testBase . '/web/includes/Cryptor.php';
+require_once $testBase . '/web/includes/referent_card_ui.php';
 
 $failures = 0;
 $checks = 0;
@@ -74,6 +75,7 @@ function temp_cryptor(): MailProxy\Cryptor
 $loginSpaced = ' L user ';
 $passSpaced = " p\x20ass ";
 $loginSpacesOnly = '   ';
+$loginSpacesTrimWouldCollapse = '  x  ';
 
 // (a) Parse + encrypt round-trip matches lengths (SEC-5 storage path).
 $post = ['username' => $loginSpaced, 'password' => $passSpaced];
@@ -98,6 +100,16 @@ assert_true($parsedSpaces['username'] !== '', 'e) spaces-only login is not empty
 assert_true(
     strlen($parsedSpaces['username']) === strlen($loginSpacesOnly),
     'e) spaces-only login length preserved (len=' . strlen($loginSpacesOnly) . ')'
+);
+
+$autocompleteSpaced = referentCardExternalUsernameAutocompleteValue($loginSpacesTrimWouldCollapse);
+assert_true(
+    $autocompleteSpaced === $loginSpacesTrimWouldCollapse,
+    'autocomplete username preserved without trim (len=' . strlen($loginSpacesTrimWouldCollapse) . ')'
+);
+assert_true(
+    referentCardExternalUsernameAutocompleteValue('') === null,
+    'autocomplete skips empty username'
 );
 
 // (b) Connection check receives login/password unchanged (IMAP AUTH PLAIN payload).
