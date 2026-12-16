@@ -2335,7 +2335,7 @@ class MailHandler:
                             server.quit()
                             return False
                     if server.has_extn('STARTTLS'):
-                        server.starttls()
+                        server.starttls(context=ssl.create_default_context())
                         server.ehlo()
                 elif smtp_encryption == 'none':
                     server = smtplib.SMTP(
