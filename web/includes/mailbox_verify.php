@@ -343,9 +343,25 @@ function mailboxVerifyFieldChanged(array $incoming, ?array $existing, string $fi
     if ($existing === null) {
         return true;
     }
+    if ($field === 'username') {
+        return (string) ($incoming[$field] ?? '') !== (string) ($existing[$field] ?? '');
+    }
     $left = strtolower(trim((string) ($incoming[$field] ?? '')));
     $right = strtolower(trim((string) ($existing[$field] ?? '')));
     return $left !== $right;
+}
+
+/**
+ * SEC-5 — login and password as entered in POST (no trim).
+ *
+ * @return array{username:string,password:string}
+ */
+function mailboxVerifyExternalAccountLoginPasswordFromPost(array $post): array
+{
+    return [
+        'username' => (string) ($post['username'] ?? ''),
+        'password' => (string) ($post['password'] ?? ''),
+    ];
 }
 
 /**
@@ -370,7 +386,7 @@ function mailboxVerifyPlanAccountSave(array $incoming, ?array $existing): array
         ? true
         : !mailboxVerifyConnectionIdentityEquals($incoming, $existing);
 
-    $newPasswordTyped = trim((string) ($incoming['password'] ?? '')) !== '';
+    $newPasswordTyped = (string) ($incoming['password'] ?? '') !== '';
     $newClientSecretTyped = trim((string) ($incoming['client_secret'] ?? '')) !== '';
 
     // Rule 8: probe triggers (informational).
@@ -1934,7 +1950,7 @@ function mailboxVerifyResolveMx(string $domain)
 function verifyExternalReferentMailbox(array $account, ?array &$session = null): array
 {
     $email = trim((string) ($account['email'] ?? ''));
-    $login = trim((string) ($account['username'] ?? ''));
+    $login = (string) ($account['username'] ?? '');
     if ($login === '') {
         $login = $email;
     }
