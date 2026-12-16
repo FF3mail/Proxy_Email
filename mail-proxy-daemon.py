@@ -118,6 +118,9 @@ LOCAL_SMTP_PORT = 25
 IMAP_TIMEOUT = 60
 SMTP_TIMEOUT = 300
 IMAP_POLL_INTERVAL = 60
+# In-flight guard: one IMAP poll task per account (queued or running).
+IMAP_POLL_INFLIGHT_STALE_SEC = 1800
+IMAP_POLL_SKIP_LOG_INTERVAL_SEC = 300
 TOKEN_REFRESH_MARGIN = 300
 RETRY_DELAY = 30
 OUTGOING_QUEUE_MAXSIZE = 100
@@ -431,6 +434,12 @@ _OUTBOUND_PAIR_MISMATCH_LOG = RepeatLogLimiter(
 _LARGE_MESSAGE_DEFER_LOG = RepeatLogLimiter(
     min_interval_sec=LARGE_MESSAGE_DEFER_LOG_INTERVAL_SEC,
 )
+_IMAP_POLL_SKIP_LOG = RepeatLogLimiter(
+    min_interval_sec=IMAP_POLL_SKIP_LOG_INTERVAL_SEC,
+)
+_IMAP_POLL_STALE_LOG = RepeatLogLimiter(
+    min_interval_sec=IMAP_POLL_SKIP_LOG_INTERVAL_SEC,
+)
 
 
 def _log_large_message_deferred(key: str, msg: str, *args: Any) -> None:
@@ -686,6 +695,52 @@ class ImapTask:
         self.referent_data = referent_data
         # Данные внешнего аккаунта — IMAP-сервер, учётные данные
         self.account = account
+
+
+class ImapPollInflightRegistry:
+    """Tracks accounts with an IMAP poll task queued or running (per account id)."""
+
+    def __init__(
+        self,
+        stale_sec: float = IMAP_POLL_INFLIGHT_STALE_SEC,
+        clock=time.monotonic,
+    ):
+        self._stale_sec = float(stale_sec)
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._entries: Dict[int, float] = {}
+
+    def peek_enqueue(self, account_id: Any) -> str:
+        """Return 'proceed', 'skip', or 'stale' before enqueueing a new task."""
+        if account_id is None:
+            return 'proceed'
+        aid = int(account_id)
+        with self._lock:
+            started = self._entries.get(aid)
+            if started is None:
+                return 'proceed'
+            age = float(self._clock()) - started
+            if age >= self._stale_sec:
+                return 'stale'
+            return 'skip'
+
+    def mark_enqueued(self, account_id: Any) -> None:
+        """Record account as in-flight after a task was queued successfully."""
+        if account_id is None:
+            return
+        aid = int(account_id)
+        with self._lock:
+            self._entries[aid] = float(self._clock())
+
+    def release(self, account_id: Any) -> None:
+        """Clear in-flight state when a worker finishes or discards a task."""
+        if account_id is None:
+            return
+        aid = int(account_id)
+        with self._lock:
+            self._entries.pop(aid, None)
+
+
 class SmtpTask:
     """Задача отправки исходящего письма через внешний SMTP."""
     def __init__(
@@ -2552,11 +2607,17 @@ class ImapWorkerPool:
     Пул из IMAP_WORKER_COUNT потоков, обрабатывающих задачи опроса входящей почты.
     Все потоки разделяют одну очередь imap_task_queue.
     """
-    def __init__(self, task_queue: queue.Queue, mail_handler: MailHandler,
-                 stop_event: threading.Event):
+    def __init__(
+        self,
+        task_queue: queue.Queue,
+        mail_handler: MailHandler,
+        stop_event: threading.Event,
+        imap_poll_inflight: Optional[ImapPollInflightRegistry] = None,
+    ):
         self._queue = task_queue
         self._handler = mail_handler
         self._stop_event = stop_event
+        self._inflight = imap_poll_inflight
         self._workers: List[threading.Thread] = []
     def start(self) -> None:
         """Запускает все воркер-потоки пула."""
@@ -2575,8 +2636,10 @@ class ImapWorkerPool:
             try:
                 # Таймаут позволяет регулярно проверять флаг остановки
                 task: ImapTask = self._queue.get(timeout=1.0)
+                account_id = task.account.get('id')
                 try:
-                    self._handler.poll_external_imap(task)
+                    if not self._stop_event.is_set():
+                        self._handler.poll_external_imap(task)
                 except Exception as e:
                     log_db_loop_error(
                         logger.error,
@@ -2586,6 +2649,8 @@ class ImapWorkerPool:
                         e,
                     )
                 finally:
+                    if self._inflight is not None:
+                        self._inflight.release(account_id)
                     # task_done вызывается всегда — даже при ошибке
                     self._queue.task_done()
             except queue.Empty:
@@ -2680,6 +2745,7 @@ class ImapPoller(threading.Thread):
         stop_event: threading.Event,
         referent_enricher=None,
         daemon_ref: Optional[Any] = None,
+        imap_poll_inflight: Optional[ImapPollInflightRegistry] = None,
     ):
         super().__init__(name='ImapPoller', daemon=True)
         self._queue = imap_task_queue
@@ -2687,6 +2753,7 @@ class ImapPoller(threading.Thread):
         self._stop_event = stop_event
         self._referent_enricher = referent_enricher
         self._daemon_ref = daemon_ref
+        self._inflight = imap_poll_inflight
         self._skipped_tasks = 0
     def run(self) -> None:
         logger.info("ImapPoller started")
@@ -2739,11 +2806,47 @@ class ImapPoller(threading.Thread):
                     continue
                 if not acc.get('imap_host'):
                     continue
+                account_id = acc.get('id')
+                if self._inflight is not None:
+                    status = self._inflight.peek_enqueue(account_id)
+                    if status == 'skip':
+                        log_key = f'imap_poll_skip:{account_id}'
+                        should_log, suppressed = _IMAP_POLL_SKIP_LOG.allow(log_key)
+                        if should_log:
+                            extra = (
+                                f' (repeated {suppressed} times)'
+                                if suppressed
+                                else ''
+                            )
+                            logger.info(
+                                'IMAP poll skipped: previous poll of account %s'
+                                ' still running%s',
+                                account_id,
+                                extra,
+                            )
+                        continue
+                    if status == 'stale':
+                        log_key = f'imap_poll_stale:{account_id}'
+                        should_log, suppressed = _IMAP_POLL_STALE_LOG.allow(log_key)
+                        if should_log:
+                            extra = (
+                                f' (repeated {suppressed} times)'
+                                if suppressed
+                                else ''
+                            )
+                            logger.warning(
+                                'IMAP poll inflight entry stale for account %s; '
+                                'enqueueing new poll%s',
+                                account_id,
+                                extra,
+                            )
                 task_account = dict(acc)
                 task_account.pop('relationship_poll_eligible', None)
                 task = ImapTask(referent_data=ref, account=task_account)
                 try:
                     self._queue.put_nowait(task)
+                    if self._inflight is not None:
+                        self._inflight.mark_enqueued(account_id)
                     task_count += 1
                 except queue.Full:
                     self._skipped_tasks += 1
@@ -2987,9 +3090,13 @@ class ProxyDaemon:
         # Разделяемый обработчик бизнес-логики почты
         self._mail_handler = MailHandler(self._db, self._cryptor)
         self._mail_handler._daemon = self
+        self._imap_poll_inflight = ImapPollInflightRegistry()
         # Пулы воркеров
         self._imap_pool = ImapWorkerPool(
-            self._imap_task_queue, self._mail_handler, self._stop_event
+            self._imap_task_queue,
+            self._mail_handler,
+            self._stop_event,
+            self._imap_poll_inflight,
         )
         self._smtp_pool = SmtpWorkerPool(
             self._smtp_task_queue, self._mail_handler, self._stop_event
@@ -3002,6 +3109,7 @@ class ProxyDaemon:
             self._db,
             self._stop_event,
             daemon_ref=self,
+            imap_poll_inflight=self._imap_poll_inflight,
         )
         # Watchdog-наблюдатель за Maildir/new
         self._observer: Optional[Observer] = None
