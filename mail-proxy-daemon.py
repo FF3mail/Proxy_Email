@@ -861,8 +861,10 @@ class MailHandler:
 
     def _plain_auth_login(self, acc: Dict[str, Any]) -> str:
         """Возвращает логин для plain-аутентификации (username или email)."""
-        username = (acc.get('username') or '').strip()
-        return username if username else acc['email']
+        username = acc.get('username')
+        if username is None or username == '':
+            return acc['email']
+        return str(username)
 
     def _plain_auth_password(self, acc: Dict[str, Any]) -> str:
         """Расшифровывает password_enc из схемы external_accounts."""
