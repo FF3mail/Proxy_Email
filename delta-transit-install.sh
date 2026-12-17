@@ -1015,10 +1015,16 @@ ensure_vmail_user_exists() {
 }
 
 create_base_directories() {
-    install -d -m 0750 -o root  -g vmail         "$INSTALL_ROOT"
-    install -d -m 0750 -o root  -g root          "$CONFIG_DIR"
+    install -d -m 0750 -o root -g vmail "$INSTALL_ROOT"  # pragma: allowlist secret
+    # Issue #288: do not reset CONFIG_DIR owner/group/mode on re-run; secure_config_directory
+    # applies mail-proxy-crypto only after later phases. Abort before that must not block
+    # www-data/vmail traversal of an existing installation.
+    if [[ ! -d "$CONFIG_DIR" ]]
+    then
+        install -d -m 0750 -o root -g root "$CONFIG_DIR"  # pragma: allowlist secret
+    fi
     install -d -m 2750 -o vmail -g "$GROUP_LOGS" "$LOG_DIR"
-    install -d -m 0700 -o vmail -g vmail         "$TEMP_DIR"
+    install -d -m 0700 -o vmail -g vmail "$TEMP_DIR"
 }
 
 install_sysctl_profile() {
