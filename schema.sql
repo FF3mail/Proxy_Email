@@ -162,3 +162,17 @@ CREATE TABLE IF NOT EXISTS mail_passage_journal (
     KEY idx_mpj_event_type_ts (event_type, event_ts),
     KEY idx_mpj_disposal_reason_ts (disposal_reason, event_ts)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Subject templates (REB-6 / DAT-23): auto-reply subject prefixes.
+CREATE TABLE IF NOT EXISTS subject_templates (
+    template VARCHAR(255) NOT NULL,
+    PRIMARY KEY (template)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT INTO subject_templates (template) VALUES
+    ('Re:'),
+    ('RE:'),
+    ('Re_'),
+    ('Re :'),
+    ('RE :')
+ON DUPLICATE KEY UPDATE template = VALUES(template);

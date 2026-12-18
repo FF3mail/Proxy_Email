@@ -108,6 +108,8 @@ def journal_delivered(
     external_mailbox: Optional[str] = None,
     received_at: Optional[datetime] = None,
     source_message_id: Optional[str] = None,
+    disposal_reason: Optional[str] = None,
+    notified: bool = False,
 ) -> int:
     """INSERT delivered row. Raises on failure."""
     now = utc_now_naive()
@@ -121,8 +123,8 @@ def journal_delivered(
             external_mailbox=external_mailbox,
             received_at=received_at or now,
             action_at=now,
-            disposal_reason=None,
-            notified=False,
+            disposal_reason=disposal_reason,
+            notified=notified,
             source_message_id=source_message_id,
             event_ts=now,
         )
