@@ -479,87 +479,12 @@ function handleReferentSave(): void
     $id = (int)($_POST['id'] ?? 0);
 
     $username = trim((string)($_POST['username'] ?? ''));
-    $localInboxRaw = trim((string)($_POST['local_inbox'] ?? ''));
 
     $requestedActive = isset($_POST['active']) ? 1 : 0;
 
     // Legacy single client_email create path removed: incomplete clients rows are
     // not created here. Relationships are added via the relationship editor.
-
-    $existingReferent = null;
-    $existingInbox = '';
-    $existingOutbox = '';
-
-    if ($id > 0) {
-        $stmt = $pdo->prepare('SELECT local_inbox, local_outbox FROM referents WHERE id = ?');
-        $stmt->execute([$id]);
-        $existing = $stmt->fetch();
-        if ($existing) {
-            $existingReferent = $existing;
-            $existingInbox = strtolower(trim((string) ($existing['local_inbox'] ?? '')));
-            $existingOutbox = trim((string) ($existing['local_outbox'] ?? ''));
-        }
-    }
-
-    $localInboxDb = null;
-    $localOutboxDb = null;
-
-    if ($localInboxRaw !== '') {
-        try {
-            $normalizedInbox = normalizeReferentEmail($localInboxRaw);
-        } catch (ReferentMaildirException $e) {
-            writeLog(
-                'Referent save rejected: local inbox normalization failed'
-                . ($id > 0 ? ' ID ' . $id : '')
-            );
-            setFlash('error', $e->getUserMessage());
-            if ((string) ($_POST['return_to'] ?? '') === 'referent_view') {
-                redirectUsingReturnTo('referent_view', [], (int) ($_POST['id'] ?? 0));
-            }
-            header('Location: index.php?action=referent_form' . ($id > 0 ? '&id=' . $id : ''));
-            exit();
-        }
-
-        // PROMPT-80 — skip local verify when inactive or inbox unchanged.
-        if (mailboxVerifyReferentNeedsLocalCheck($existingReferent, $normalizedInbox, $requestedActive)) {
-            $localInboxCheck = verifyLocalPhysicalMailbox($normalizedInbox);
-            if (empty($localInboxCheck['ok'])) {
-                $msg = ($localInboxCheck['code'] ?? '') === 'mailbox_verify.local_missing'
-                    ? __('referent.mailbox_not_found', ['email' => $normalizedInbox])
-                    : mailboxVerifyMessage($localInboxCheck);
-                writeLog(
-                    'Referent save rejected: local mailbox verification failed'
-                    . ($id > 0 ? ' ID ' . $id : '')
-                );
-                setFlash('error', $msg);
-                if ((string) ($_POST['return_to'] ?? '') === 'referent_view') {
-                    redirectUsingReturnTo('referent_view', [], (int) ($_POST['id'] ?? 0));
-                }
-                header('Location: index.php?action=referent_form' . ($id > 0 ? '&id=' . $id : ''));
-                exit();
-            }
-        }
-
-        if ($id > 0 && $normalizedInbox === $existingInbox && $existingOutbox !== '') {
-            $localOutboxDb = $existingOutbox;
-        } else {
-            try {
-                $localOutboxDb = resolveReferentMaildir($normalizedInbox);
-            } catch (ReferentMaildirException $e) {
-                writeLog(
-                    'Referent save rejected: outbox maildir resolution failed'
-                    . ($id > 0 ? ' ID ' . $id : '')
-                );
-                setFlash('error', $e->getUserMessage());
-                if ((string) ($_POST['return_to'] ?? '') === 'referent_view') {
-                    redirectUsingReturnTo('referent_view', [], (int) ($_POST['id'] ?? 0));
-                }
-                header('Location: index.php?action=referent_form' . ($id > 0 ? '&id=' . $id : ''));
-                exit();
-            }
-        }
-        $localInboxDb = $normalizedInbox;
-    }
+    // Issue #290 — panel no longer posts referents.local_inbox/outbox; leave DB columns untouched on update.
 
     $activation = referentResolveActiveOnSave($pdo, $id, $requestedActive);
     $active = $activation['active'];
@@ -572,8 +497,6 @@ function handleReferentSave(): void
             $stmt = $pdo->prepare(
                 'UPDATE referents
                  SET username = ?,
-                     local_inbox = ?,
-                     local_outbox = ?,
                      active = ?,
                      updated_at = NOW()
                  WHERE id = ?'
@@ -581,8 +504,6 @@ function handleReferentSave(): void
 
             $stmt->execute([
                 $username,
-                $localInboxDb,
-                $localOutboxDb,
                 $active,
                 $id,
             ]);
@@ -595,17 +516,13 @@ function handleReferentSave(): void
                 'INSERT INTO referents
                 (
                     username,
-                    local_inbox,
-                    local_outbox,
                     active
                 )
-                VALUES (?, ?, ?, ?)'
+                VALUES (?, ?)'
             );
 
             $stmt->execute([
                 $username,
-                $localInboxDb,
-                $localOutboxDb,
                 $active,
             ]);
 

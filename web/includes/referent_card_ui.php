@@ -226,13 +226,13 @@ function renderReferentCardSuggestionDatalists(array $suggestions): void
 }
 
 /**
- * Clean referent list: ID, name, optional legacy local note, status, relationship count.
+ * Clean referent list: ID, name, status, relationship count.
  */
 function renderReferentListUi(): void
 {
     $pdo = getPdo();
     $stmt = $pdo->query(
-        'SELECT r.id, r.username, r.local_inbox, r.active,
+        'SELECT r.id, r.username, r.active,
                 (SELECT COUNT(*) FROM clients c WHERE c.referent_id = r.id) AS rel_count
          FROM referents r
          ORDER BY r.id'
@@ -263,7 +263,6 @@ function renderReferentListUi(): void
                 <tr>
                     <th data-sort="id">ID</th>
                     <th data-sort="username">Имя</th>
-                    <th data-sort="local_inbox">legacy local</th>
                     <th data-sort="active">Статус</th>
                     <th data-sort="rel_count">Связи</th>
                     <th>Действия</th>
@@ -277,7 +276,6 @@ function renderReferentListUi(): void
                     <tr tabindex="0" data-href="<?= h($url) ?>" class="<?= $i === 0 ? 'pm-sel' : '' ?>">
                         <td><?= $id ?></td>
                         <td><?= h((string) $row['username']) ?></td>
-                        <td class="pm-mono"><?= h(referentDisplayLocalInbox(isset($row['local_inbox']) ? (string) $row['local_inbox'] : null)) ?></td>
                         <td>
                             <?php if ((int) $row['active'] === 1): ?>
                                 <span class="pm-chip pm-chip-ok">Активен</span>
@@ -336,8 +334,6 @@ function renderReferentCardUi(): void
         'SELECT code, name FROM oauth_providers WHERE active = 1 ORDER BY name'
     );
     $providers = $providersStmt ? ($providersStmt->fetchAll() ?: []) : [];
-    $localMail = loadLocalMailClientSettings();
-
     $hasAcc = $externalAccounts !== [];
     $externalAccountCount = count($externalAccounts);
     $complete = 0;
@@ -354,7 +350,6 @@ function renderReferentCardUi(): void
 
     $tabs = [
         'overview' => 'Обзор',
-        'local' => __('referent.legacy_local_tab'),
         'external' => 'Внешние аккаунты',
         'clients' => 'Клиенты и связи',
     ];
@@ -436,30 +431,6 @@ function renderReferentCardUi(): void
                     <a class="pm-btn pm-btn-sm" href="index.php?action=referent_view&id=<?= $id ?>&tab=clients">Открыть</a>
                 </li>
             </ul>
-        </div>
-    <?php elseif ($tab === 'local'): ?>
-        <div class="pm-card">
-            <div class="pm-ch">
-                <h3><?= h(__('referent.legacy_local_heading')) ?></h3>
-                <button type="button" class="pm-btn" data-pm-open="dlg-referent-edit">✎ Изменить</button>
-            </div>
-            <p class="pm-hint"><?= h(__('referent.legacy_local_hint')) ?></p>
-            <dl class="pm-dl">
-                <dt><?= h(__('referent.legacy_local_email')) ?></dt>
-                <dd class="pm-mono"><?= h(referentDisplayLocalInbox(isset($row['local_inbox']) ? (string) $row['local_inbox'] : null)) ?>
-                    <?php if (trim((string) ($row['local_inbox'] ?? '')) !== ''): ?>
-                    <button type="button" class="pm-copy" data-copy="<?= h((string) $row['local_inbox']) ?>">копировать</button>
-                    <?php endif; ?>
-                </dd>
-                <dt>IMAP (справочно)</dt>
-                <dd class="pm-mono"><?= h($localMail['imap_host']) ?>:<?= (int) $localMail['imap_port'] ?> (<?= h(formatMailEncryption($localMail['imap_encryption'])) ?>)</dd>
-                <dt>SMTP (справочно)</dt>
-                <dd class="pm-mono"><?= h($localMail['smtp_host']) ?>:<?= (int) $localMail['smtp_port'] ?> (<?= h(formatMailEncryption($localMail['smtp_encryption'])) ?>)</dd>
-                <?php if (!empty($row['local_outbox'])): ?>
-                <dt>Maildir (legacy, не для маршрутизации)</dt>
-                <dd class="pm-mono" style="font-size:12px"><?= h((string) $row['local_outbox']) ?></dd>
-                <?php endif; ?>
-            </dl>
         </div>
     <?php elseif ($tab === 'external'): ?>
         <div class="pm-card">
@@ -578,7 +549,7 @@ function renderReferentCardUi(): void
         </div>
     <?php endif; ?>
     </div>
-    <p class="pm-foot">Клавиши: <kbd>1</kbd>–<kbd>4</kbd> вкладки · <kbd>↑</kbd><kbd>↓</kbd> строки таблицы · <kbd>Enter</kbd> открыть · <kbd>Esc</kbd> закрыть окно · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> сохранить</p>
+    <p class="pm-foot">Клавиши: <kbd>1</kbd>–<kbd>3</kbd> вкладки · <kbd>↑</kbd><kbd>↓</kbd> строки таблицы · <kbd>Enter</kbd> открыть · <kbd>Esc</kbd> закрыть окно · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> сохранить</p>
     <?php renderReferentCardSuggestionDatalists($emailSuggestions); ?>
     <!-- Modal: edit referent -->
     <dialog class="pm-dialog" id="dlg-referent-edit" aria-modal="true">
@@ -588,23 +559,11 @@ function renderReferentCardUi(): void
                 <input type="hidden" name="action" value="referent_save">
                 <input type="hidden" name="id" value="<?= $id ?>">
                 <input type="hidden" name="csrf_token" value="<?= $csrf ?>">
-                <?php panelReturnFields($id, $tab === 'local' ? 'local' : ($tab === 'overview' ? 'overview' : $tab)); ?>
+                <?php panelReturnFields($id, $tab === 'overview' ? 'overview' : $tab); ?>
                 <div class="pm-f pm-full">
                     <label for="ref_username">ФИО референта *</label>
                     <input id="ref_username" type="text" name="username" required value="<?= h((string) $row['username']) ?>" autocomplete="off">
                 </div>
-                <div class="pm-f pm-full">
-                    <label for="ref_inbox"><?= h(__('referent.local_inbox_legacy')) ?></label>
-                    <input id="ref_inbox" type="email" name="local_inbox"
-                           value="<?= h((string) ($row['local_inbox'] ?? '')) ?>" autocomplete="off">
-                    <span class="pm-help"><?= h(__('referent.local_inbox_legacy_hint')) ?></span>
-                </div>
-                <?php if (!empty($row['local_outbox'])): ?>
-                <div class="pm-f pm-full">
-                    <label><?= h(__('referent.local_outbox_legacy')) ?></label>
-                    <input type="text" readonly value="<?= h((string) $row['local_outbox']) ?>" class="pm-mono">
-                </div>
-                <?php endif; ?>
                 <div class="pm-f pm-full">
                     <label class="pm-chk"><input type="checkbox" name="active" value="1" <?= (int) $row['r_active'] === 1 ? 'checked' : '' ?>> Референт активен</label>
                 </div>

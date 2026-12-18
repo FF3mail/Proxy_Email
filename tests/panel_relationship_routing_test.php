@@ -104,6 +104,9 @@ assert_true(
 $card = file_get_contents($root . '/web/includes/referent_card_ui.php');
 assert_true($card !== false, 'read referent_card_ui');
 assert_contains($card, 'never seed from referents.local_inbox', 'suggestions do not prefill from referent local_inbox');
-assert_contains($card, 'legacy_local_hint', 'Local tab demoted to legacy non-routing');
+assert_true(
+    !str_contains($card, 'legacy_local_hint') && !str_contains($card, "'local' =>"),
+    'legacy local tab removed (issue #290)'
+);
 
 echo "OK: panel relationship routing static checks passed\n";

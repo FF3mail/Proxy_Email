@@ -8,7 +8,7 @@ declare(strict_types=1);
 
 function panelAllowedReferentTabs(): array
 {
-    return ['overview', 'local', 'external', 'clients'];
+    return ['overview', 'external', 'clients'];
 }
 
 function panelNormalizeTab(?string $tab, string $default = 'overview'): string

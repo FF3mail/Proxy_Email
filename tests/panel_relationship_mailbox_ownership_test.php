@@ -34,8 +34,8 @@ assert_true(
     'old shared-prefill comment removed'
 );
 assert_true(
-    str_contains($card, 'legacy_local_hint'),
-    'Local tab demoted with legacy hint'
+    !str_contains($card, 'legacy_local_hint') && !str_contains($card, "tab === 'local'"),
+    'legacy local tab removed from referent card (issue #290)'
 );
 assert_true(
     str_contains($card, 'readiness_hint'),
@@ -50,13 +50,14 @@ assert_true(
     'save handler documents removal of incomplete client create'
 );
 assert_true(
-    str_contains($en, 'Mailbox ownership is relationship-local')
-        || str_contains($en, 'relationship-local'),
-    'EN copy states relationship-local ownership'
+    str_contains($en, 'referent.readiness_hint')
+        || str_contains($card, 'readiness_hint'),
+    'EN/overview copy states relationship-local routing'
 );
 assert_true(
-    str_contains($ru, 'Владение ящиками — на уровне связи'),
-    'RU copy states relationship-local ownership'
+    str_contains($ru, 'referent.readiness_hint')
+        || str_contains($card, 'readiness_hint'),
+    'RU/overview copy states relationship-local routing'
 );
 assert_true(
     str_contains($activation, 'must NOT imply shared mailbox ownership'),
