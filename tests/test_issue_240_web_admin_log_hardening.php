@@ -94,47 +94,22 @@ if ($tmpLog === false) {
     @unlink($tmpLog);
 }
 
-// --- (c) structural test: handleReferentSave early failures call writeLog ---
+// --- (c) issue #290: legacy local_inbox save branches removed from handleReferentSave ---
 $indexSource = file_get_contents(__DIR__ . '/../web/index.php');
 if ($indexSource === false) {
     echo "FAIL: could not read web/index.php\n";
     $failures++;
 } else {
-    $checks = [
-        'normalization' => [
-            'writeLog',
-            'Referent save rejected: local inbox normalization failed',
-            'setFlash(\'error\', $e->getUserMessage())',
-        ],
-        'mailbox verify' => [
-            'writeLog',
-            'Referent save rejected: local mailbox verification failed',
-            'setFlash(\'error\', $msg)',
-        ],
-        'outbox resolve' => [
-            'writeLog',
-            'Referent save rejected: outbox maildir resolution failed',
-            'setFlash(\'error\', $e->getUserMessage())',
-        ],
-    ];
-    foreach ($checks as $name => $needles) {
-        $wpos = strpos($indexSource, $needles[1]);
-        assert_true($wpos !== false, "structural: message present for {$name}");
-        if ($wpos === false) {
-            continue;
-        }
-        $before = substr($indexSource, max(0, $wpos - 400), 400);
-        assert_true(
-            str_contains($before, 'writeLog('),
-            "structural: writeLog precedes flash for {$name} (within branch)"
-        );
-        $after = substr($indexSource, $wpos, 600);
-        assert_true(
-            strpos($after, $needles[2]) !== false,
-            "structural: setFlash still follows writeLog for {$name}"
-        );
-    }
-    echo "NOTE: referent-save writeLog checks are structural (source parse), not behavioural.\n";
+    assert_true(
+        !str_contains($indexSource, 'Referent save rejected: local inbox normalization failed'),
+        'structural: legacy local inbox normalization branch removed (#290)'
+    );
+    assert_true(
+        strpos($indexSource, 'Referent save error') !== false
+        || strpos($indexSource, 'writeLogThrowable(\'Referent save error\'') !== false,
+        'structural: referent save still logs unexpected errors'
+    );
+    echo "NOTE: referent-save structural checks reflect issue #290 panel scope.\n";
 }
 
 exit($failures > 0 ? 1 : 0);

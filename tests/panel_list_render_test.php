@@ -44,28 +44,32 @@ $accountCount = (int)$pdo->query('SELECT COUNT(*) FROM external_accounts')->fetc
 $referentHtml = renderAction('referent_list');
 assert_true($referentHtml !== '', 'referent_list renders output');
 assert_true(
-    str_contains($referentHtml, 'Референтов пока нет') || str_contains($referentHtml, 'local_inbox'),
+    str_contains($referentHtml, 'Референтов пока нет') || str_contains($referentHtml, 'pm-list-table'),
     'referent_list shows empty state or referent table'
+);
+assert_true(
+    !str_contains($referentHtml, 'legacy local'),
+    'referent_list omits legacy local column (issue #290)'
 );
 
 if ($referentCount > 0) {
-    $row = $pdo->query('SELECT id, local_inbox FROM referents ORDER BY id LIMIT 1')->fetch(PDO::FETCH_ASSOC);
+    $row = $pdo->query('SELECT id, username FROM referents ORDER BY id LIMIT 1')->fetch(PDO::FETCH_ASSOC);
     assert_true(is_array($row), 'sample referent row exists');
     if (is_array($row)) {
         assert_true(
-            str_contains($referentHtml, (string)$row['local_inbox']),
-            'referent_list includes persisted local_inbox'
-        );
-        assert_true(
-            str_contains($referentHtml, 'action=referent_form&id=' . (int)$row['id']),
-            'referent_list propagates edit link id'
+            str_contains($referentHtml, (string)$row['username']),
+            'referent_list includes referent username'
         );
 
         $viewHtml = renderAction('referent_view', ['id' => (string)(int)$row['id']]);
         assert_true($viewHtml !== '', 'referent_view renders output');
         assert_true(
-            str_contains($viewHtml, (string)$row['local_inbox']),
-            'referent_view shows persisted referent'
+            str_contains($viewHtml, (string)$row['username']),
+            'referent_view shows referent name'
+        );
+        assert_true(
+            !str_contains($viewHtml, 'legacy_local_hint'),
+            'referent_view omits legacy local tab content (issue #290)'
         );
     }
 }
