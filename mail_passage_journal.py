@@ -29,6 +29,7 @@ DISPOSAL_DISALLOWED_EXTENSION = 'disallowed_extension'
 DISPOSAL_SUBJECT_MISMATCH = 'subject_mismatch'
 DISPOSAL_TOO_MANY_ATTACHMENTS = 'too_many_attachments'
 DISPOSAL_MISSING_FILENAME = 'missing_filename'
+DISPOSAL_SUBJECT_TEMPLATE = 'subject_template'
 
 
 def utc_now_naive() -> datetime:

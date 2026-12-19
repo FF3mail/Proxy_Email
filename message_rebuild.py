@@ -187,6 +187,66 @@ def rebuild_inbound_fanout(
         return FanoutRebuildResult(success=False, error=reason, reason=reason)
 
 
+def rebuild_inbound_subject_template(
+    raw_bytes: bytes,
+    dto: ClientRelationshipDTO,
+    *,
+    temp_dir: str = DEFAULT_TEMP_DIR,
+) -> RebuildResult:
+    """
+    REB-6 inbound passthrough: one local letter with original Subject (sanitized),
+    empty text/plain, no attachment (REB-1 headers/envelope, no REB-5 text).
+    """
+    temp_path: Optional[Path] = None
+    try:
+        msg = _parse_message(raw_bytes)
+        from subject_templates import (
+            delivery_subject_from_raw,
+            raw_subject_from_message_bytes,
+        )
+
+        raw_subject = raw_subject_from_message_bytes(raw_bytes)
+        safe_subject = delivery_subject_from_raw(raw_subject)
+        rebuilt = _build_subject_only_local_message(
+            from_addr=dto.local_client_email,
+            to_addr=dto.local_referent_email,
+            subject=safe_subject,
+        )
+        temp_path = _write_temp_file(
+            rebuilt, temp_dir, prefix='rebuild_subject_tpl_'
+        )
+        _ = msg  # parse validates MIME readability
+        return RebuildResult(success=True, temp_path=temp_path)
+    except Exception as exc:
+        if temp_path is not None:
+            _cleanup_temp_paths([temp_path])
+        reason = 'malformed_mime'
+        logger.error(
+            '[MESSAGE_REBUILD] inbound_subject_template_failed '
+            'relationship_id=%s err=%s',
+            dto.relationship_id,
+            exc,
+        )
+        return RebuildResult(success=False, error=reason, reason=reason)
+
+
+def _build_subject_only_local_message(
+    *,
+    from_addr: str,
+    to_addr: str,
+    subject: str,
+) -> bytes:
+    """Local inbound letter without attachment (issue #292)."""
+    mixed = MIMEMultipart('mixed', policy=policy.SMTP)
+    mixed['From'] = from_addr
+    mixed['To'] = to_addr
+    mixed['Subject'] = subject
+    mixed['Date'] = formatdate(localtime=True)
+    mixed['Message-ID'] = make_msgid(domain='mail-proxy.local')
+    mixed.attach(MIMEText('', 'plain', 'utf-8', policy=policy.SMTP))
+    return mixed.as_bytes(policy=policy.SMTP)
+
+
 def rebuild_outbound_message(
     raw_bytes: bytes,
     dto: ClientRelationshipDTO,

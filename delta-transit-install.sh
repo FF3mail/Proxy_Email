@@ -116,6 +116,7 @@ DAEMON_RUNTIME_MODULES=(
     "./referent_notify.py"
     "./large_message_gate.py"
     "./mail_store_path.py"
+    "./subject_templates.py"
 )
 
 REQUIRED_FILES=(
@@ -131,6 +132,7 @@ REQUIRED_FILES=(
     "./migrations/008_panel_admins_must_change_password.sql"
     "./migrations/009_clients_referent_id_restrict.sql"
     "./migrations/010_clients_display_name.sql"
+    "./migrations/011_subject_templates.sql"
     "./requirements.txt"
 )
 
@@ -589,6 +591,18 @@ ensure_clients_display_name_column() {
     log_ok "clients.display_name migration applied (ADD COLUMN IF NOT EXISTS only)"
 }
 
+# Idempotent DAT-23 upgrade path (issue #292): subject_templates.
+ensure_subject_templates_table() {
+    local migration_file="./migrations/011_subject_templates.sql"
+    require_file "$migration_file"
+    log_info "Ensuring subject_templates table exists (migration 011, idempotent)"
+    if ! mysql_root_client "${DB_NAME}" < "$migration_file"
+    then
+        fatal "subject_templates migration failed (see mysql/mariadb errors above)"
+    fi
+    log_ok "subject_templates migration applied (CREATE TABLE IF NOT EXISTS + seed)"
+}
+
 clients_display_name_column_exists() {
     local count
     count="$(
@@ -793,6 +807,7 @@ migrate_panel_auth() {
     ensure_panel_admins_must_change_password_column
     ensure_clients_referent_fk_restrict
     ensure_clients_display_name_column
+    ensure_subject_templates_table
     seed_panel_master
 }
 

@@ -73,7 +73,19 @@ from relationship_routing import (
     plan_inbound_delivery,
     plan_outbound_delivery,
 )
-from message_rebuild import rebuild_inbound_fanout, rebuild_outbound_message
+from message_rebuild import (
+    rebuild_inbound_fanout,
+    rebuild_inbound_subject_template,
+    rebuild_outbound_message,
+)
+from subject_templates import (
+    PASSTHROUGH_DELIVERED,
+    PASSTHROUGH_NO_MATCH,
+    PASSTHROUGH_RETRY,
+    PASSTHROUGH_TEMPLATE_DB_ERROR,
+    SubjectTemplateLoadError,
+    SubjectTemplateStore,
+)
 from attachment_policy import (
     classify_inbound_attachments,
     validate_single_archive_attachment,
@@ -81,6 +93,7 @@ from attachment_policy import (
 from mail_passage_journal import (
     DIRECTION_INBOUND,
     DIRECTION_OUTBOUND,
+    DISPOSAL_SUBJECT_TEMPLATE,
     MailPassageJournal,
     utc_now_naive,
 )
@@ -776,6 +789,7 @@ class MailHandler:
         # Live relationship graph lookups (RelationshipLookup).
         self._relationship_lookup = RelationshipLookup(db)
         self._passage_journal = MailPassageJournal(db)
+        self._subject_templates = SubjectTemplateStore(db)
 
     def _log_left_in_place_inactive(
         self,
@@ -1802,6 +1816,33 @@ class MailHandler:
                         source_message_id=source_message_id,
                         leave_seen_undelivered=True,
                     )
+                if reason == 'zero_attachments':
+                    passthrough_outcome = (
+                        self._deliver_inbound_subject_template_passthrough(
+                            smtp=None,
+                            raw_bytes=raw_bytes,
+                            mail_file=mail_file,
+                            plan=plan,
+                            account_id=account_id,
+                            from_addr=from_addr,
+                            referent_data=referent_data,
+                            received_at=received_at,
+                            source_message_id=source_message_id,
+                        )
+                    )
+                    if passthrough_outcome in (
+                        PASSTHROUGH_TEMPLATE_DB_ERROR,
+                        PASSTHROUGH_RETRY,
+                    ):
+                        return finalize_inbound_process_result(
+                            plan, False, source_message_id=source_message_id
+                        )
+                    if passthrough_outcome == PASSTHROUGH_DELIVERED:
+                        return finalize_inbound_process_result(
+                            plan,
+                            True,
+                            source_message_id=source_message_id,
+                        )
                 logger.info(
                     '[MAIL_DISPOSAL] inbound invalid attachment reason=%s account=%s '
                     'detail=%s',
@@ -1976,6 +2017,127 @@ class MailHandler:
             if smtp is not None:
                 try:
                     smtp.quit()
+                except Exception:
+                    pass
+
+    def _deliver_inbound_subject_template_passthrough(
+        self,
+        *,
+        smtp: Optional[smtplib.SMTP],
+        raw_bytes: bytes,
+        mail_file: Path,
+        plan: InboundDeliveryPlan,
+        account_id: int,
+        from_addr: str,
+        referent_data: Dict[str, Any],
+        received_at=None,
+        source_message_id: Optional[str] = None,
+    ) -> str:
+        """
+        REB-6 inbound: zero-attachment letters with matching subject template.
+
+        Returns explicit outcome: NO_MATCH (fall through to zero_attachments
+        disposal), DELIVERED, RETRY (matched but failed — leave source), or
+        TEMPLATE_DB_ERROR (cannot read templates — leave source).
+        """
+        from subject_templates import match_subject_template
+
+        if self._relationship_inactive_leave_in_place(
+            plan.relationship_id,
+            direction='inbound',
+            account=plan.external_mailbox,
+            sender=from_addr or '(empty)',
+        ):
+            return PASSTHROUGH_RETRY
+
+        try:
+            matched = match_subject_template(raw_bytes, self._subject_templates)
+        except SubjectTemplateLoadError:
+            return PASSTHROUGH_TEMPLATE_DB_ERROR
+
+        if matched is None:
+            return PASSTHROUGH_NO_MATCH
+
+        classified = self._relationship_lookup.classify_inbound(
+            int(account_id), from_addr
+        )
+        if classified.status == STATUS_INACTIVE:
+            self._log_left_in_place_inactive(
+                direction='inbound',
+                relationship_id=classified.relationship_id or plan.relationship_id,
+                account_id=account_id,
+                sender=from_addr or '(empty)',
+            )
+            return PASSTHROUGH_RETRY
+        dto = classified.dto
+        if dto is None:
+            logger.error(
+                '[SUBJECT_TEMPLATES] inbound_missing_dto relationship_id=%s',
+                plan.relationship_id,
+            )
+            return PASSTHROUGH_RETRY
+
+        rebuild = rebuild_inbound_subject_template(
+            raw_bytes, dto, temp_dir=TEMP_DIR
+        )
+        if not rebuild.success or rebuild.temp_path is None:
+            logger.error(
+                '[SUBJECT_TEMPLATES] rebuild_failed relationship_id=%s error=%s',
+                plan.relationship_id,
+                rebuild.error or rebuild.reason,
+            )
+            return PASSTHROUGH_RETRY
+
+        temp_path = rebuild.temp_path
+        own_smtp = smtp is None
+        smtp_client = smtp
+        try:
+            if own_smtp:
+                smtp_client = smtplib.SMTP(
+                    LOCAL_SMTP_HOST, LOCAL_SMTP_PORT, timeout=SMTP_TIMEOUT
+                )
+                smtp_client.ehlo()
+            mail_from = dto.local_client_email
+            ok = self._stream_file_via_smtp(
+                smtp_client, mail_from, plan.local_rcpts, temp_path
+            )
+            if not ok:
+                logger.error(
+                    '[SUBJECT_TEMPLATES] smtp_failed relationship_id=%s',
+                    plan.relationship_id,
+                )
+                return PASSTHROUGH_RETRY
+            try:
+                journal_delivered(
+                    self._passage_journal,
+                    direction=DIRECTION_INBOUND,
+                    referent_name=plan.referent_name
+                    or referent_data.get('username'),
+                    client_name=plan.client_name or dto.external_client_email,
+                    local_mailbox=plan.local_mailbox or plan.local_target_email,
+                    external_mailbox=plan.external_mailbox
+                    or dto.external_client_email,
+                    received_at=received_at,
+                    source_message_id=source_message_id,
+                    disposal_reason=DISPOSAL_SUBJECT_TEMPLATE,
+                    notified=False,
+                )
+            except Exception as exc:
+                logger.error(
+                    '[MAIL_PASSAGE_JOURNAL] subject_template delivered write '
+                    'failed — leaving IMAP UNSEEN: %s',
+                    exc,
+                )
+                return PASSTHROUGH_RETRY
+            return PASSTHROUGH_DELIVERED
+        finally:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            if own_smtp and smtp_client is not None:
+                try:
+                    smtp_client.quit()
                 except Exception:
                     pass
 
