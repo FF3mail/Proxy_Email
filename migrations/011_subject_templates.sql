@@ -2,9 +2,13 @@
 -- Idempotent: CREATE TABLE IF NOT EXISTS + seed rows via ON DUPLICATE KEY.
 
 CREATE TABLE IF NOT EXISTS subject_templates (
-    template VARCHAR(255) NOT NULL,
+    template VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
     PRIMARY KEY (template)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Upgrade installs that created the table with a case-insensitive key (DAT-23).
+ALTER TABLE subject_templates
+    MODIFY template VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL;
 
 INSERT INTO subject_templates (template) VALUES
     ('Re:'),

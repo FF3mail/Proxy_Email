@@ -78,7 +78,14 @@ from message_rebuild import (
     rebuild_inbound_subject_template,
     rebuild_outbound_message,
 )
-from subject_templates import SubjectTemplateLoadError, SubjectTemplateStore
+from subject_templates import (
+    PASSTHROUGH_DELIVERED,
+    PASSTHROUGH_NO_MATCH,
+    PASSTHROUGH_RETRY,
+    PASSTHROUGH_TEMPLATE_DB_ERROR,
+    SubjectTemplateLoadError,
+    SubjectTemplateStore,
+)
 from attachment_policy import (
     classify_inbound_attachments,
     validate_single_archive_attachment,
@@ -1810,7 +1817,7 @@ class MailHandler:
                         leave_seen_undelivered=True,
                     )
                 if reason == 'zero_attachments':
-                    passthrough_ok, passthrough_err = (
+                    passthrough_outcome = (
                         self._deliver_inbound_subject_template_passthrough(
                             smtp=None,
                             raw_bytes=raw_bytes,
@@ -1823,11 +1830,14 @@ class MailHandler:
                             source_message_id=source_message_id,
                         )
                     )
-                    if passthrough_err == 'template_db_error':
+                    if passthrough_outcome in (
+                        PASSTHROUGH_TEMPLATE_DB_ERROR,
+                        PASSTHROUGH_RETRY,
+                    ):
                         return finalize_inbound_process_result(
                             plan, False, source_message_id=source_message_id
                         )
-                    if passthrough_ok:
+                    if passthrough_outcome == PASSTHROUGH_DELIVERED:
                         return finalize_inbound_process_result(
                             plan,
                             True,
@@ -2022,10 +2032,13 @@ class MailHandler:
         referent_data: Dict[str, Any],
         received_at=None,
         source_message_id: Optional[str] = None,
-    ) -> tuple:
+    ) -> str:
         """
         REB-6 inbound: zero-attachment letters with matching subject template.
-        Returns (delivered_ok, error_token).
+
+        Returns explicit outcome: NO_MATCH (fall through to zero_attachments
+        disposal), DELIVERED, RETRY (matched but failed — leave source), or
+        TEMPLATE_DB_ERROR (cannot read templates — leave source).
         """
         from subject_templates import match_subject_template
 
@@ -2035,15 +2048,15 @@ class MailHandler:
             account=plan.external_mailbox,
             sender=from_addr or '(empty)',
         ):
-            return False, None
+            return PASSTHROUGH_RETRY
 
         try:
             matched = match_subject_template(raw_bytes, self._subject_templates)
         except SubjectTemplateLoadError:
-            return False, 'template_db_error'
+            return PASSTHROUGH_TEMPLATE_DB_ERROR
 
         if matched is None:
-            return False, None
+            return PASSTHROUGH_NO_MATCH
 
         classified = self._relationship_lookup.classify_inbound(
             int(account_id), from_addr
@@ -2055,20 +2068,25 @@ class MailHandler:
                 account_id=account_id,
                 sender=from_addr or '(empty)',
             )
-            return False, None
+            return PASSTHROUGH_RETRY
         dto = classified.dto
         if dto is None:
             logger.error(
                 '[SUBJECT_TEMPLATES] inbound_missing_dto relationship_id=%s',
                 plan.relationship_id,
             )
-            return False, 'missing_relationship_dto'
+            return PASSTHROUGH_RETRY
 
         rebuild = rebuild_inbound_subject_template(
             raw_bytes, dto, temp_dir=TEMP_DIR
         )
         if not rebuild.success or rebuild.temp_path is None:
-            return False, rebuild.error or 'rebuild_failed'
+            logger.error(
+                '[SUBJECT_TEMPLATES] rebuild_failed relationship_id=%s error=%s',
+                plan.relationship_id,
+                rebuild.error or rebuild.reason,
+            )
+            return PASSTHROUGH_RETRY
 
         temp_path = rebuild.temp_path
         own_smtp = smtp is None
@@ -2084,7 +2102,11 @@ class MailHandler:
                 smtp_client, mail_from, plan.local_rcpts, temp_path
             )
             if not ok:
-                return False, 'smtp_failed'
+                logger.error(
+                    '[SUBJECT_TEMPLATES] smtp_failed relationship_id=%s',
+                    plan.relationship_id,
+                )
+                return PASSTHROUGH_RETRY
             try:
                 journal_delivered(
                     self._passage_journal,
@@ -2106,8 +2128,8 @@ class MailHandler:
                     'failed — leaving IMAP UNSEEN: %s',
                     exc,
                 )
-                return False, 'journal_write_failed'
-            return True, None
+                return PASSTHROUGH_RETRY
+            return PASSTHROUGH_DELIVERED
         finally:
             try:
                 temp_path.unlink(missing_ok=True)

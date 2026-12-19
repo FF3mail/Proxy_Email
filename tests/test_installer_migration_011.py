@@ -73,11 +73,13 @@ class InstallerMigration011Tests(unittest.TestCase):
         self.assertIn('ON DUPLICATE KEY', upper)
         for seed in ('Re:', 'RE:', 'Re_', 'Re :', 'RE :'):
             self.assertIn(f"('{seed}')", migration)
+        self.assertIn('utf8mb4_bin', migration.lower())
 
     def test_schema_sql_has_subject_templates_table(self) -> None:
         schema = (ROOT / 'schema.sql').read_text(encoding='utf-8')
         self.assertRegex(schema, r'(?i)CREATE TABLE IF NOT EXISTS subject_templates')
         self.assertIn("'Re:'", schema)
+        self.assertIn('utf8mb4_bin', schema.lower())
 
 
 if __name__ == '__main__':

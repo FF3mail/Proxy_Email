@@ -20,7 +20,10 @@ from unittest.mock import MagicMock, patch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from attachment_policy import classify_inbound_attachments
+from attachment_policy import (
+    InboundAttachmentClassification,
+    classify_inbound_attachments,
+)
 from mail_passage_journal import (
     DISPOSAL_SUBJECT_TEMPLATE,
     DIRECTION_INBOUND,
@@ -41,6 +44,10 @@ from relationship_routing import (
 )
 from subject_templates import (
     INITIAL_SUBJECT_TEMPLATES,
+    PASSTHROUGH_DELIVERED,
+    PASSTHROUGH_NO_MATCH,
+    PASSTHROUGH_RETRY,
+    PASSTHROUGH_TEMPLATE_DB_ERROR,
     SubjectTemplateLoadError,
     SubjectTemplateStore,
     decode_subject_for_template_match,
@@ -306,7 +313,7 @@ class Issue292DaemonIntegrationTests(unittest.TestCase):
             with patch.object(
                 self.mpd, 'journal_delivered', side_effect=capture_journal
             ):
-                ok, err = handler._deliver_inbound_subject_template_passthrough(
+                outcome = handler._deliver_inbound_subject_template_passthrough(
                     smtp=MagicMock(),
                     raw_bytes=raw,
                     mail_file=mail_path,
@@ -318,8 +325,7 @@ class Issue292DaemonIntegrationTests(unittest.TestCase):
                 )
         finally:
             mail_path.unlink(missing_ok=True)
-        self.assertTrue(ok)
-        self.assertIsNone(err)
+        self.assertEqual(outcome, PASSTHROUGH_DELIVERED)
         self.assertEqual(len(journal_calls), 1)
         rec = journal_calls[0]
         self.assertEqual(rec['direction'], DIRECTION_INBOUND)
@@ -330,7 +336,7 @@ class Issue292DaemonIntegrationTests(unittest.TestCase):
     def test_zero_attachments_no_match_not_delivered(self) -> None:
         handler = self._handler()
         raw = _plain_msg('Hello without template')
-        ok, err = handler._deliver_inbound_subject_template_passthrough(
+        outcome = handler._deliver_inbound_subject_template_passthrough(
             smtp=MagicMock(),
             raw_bytes=raw,
             mail_file=Path('/tmp/unused'),
@@ -339,8 +345,7 @@ class Issue292DaemonIntegrationTests(unittest.TestCase):
             from_addr='client-a@lab-a.example.test',
             referent_data={'username': 'refloc1'},
         )
-        self.assertFalse(ok)
-        self.assertIsNone(err)
+        self.assertEqual(outcome, PASSTHROUGH_NO_MATCH)
         handler._stream_file_via_smtp.assert_not_called()
 
     def test_template_db_error_leaves_letter(self) -> None:
@@ -350,7 +355,7 @@ class Issue292DaemonIntegrationTests(unittest.TestCase):
             SubjectTemplateLoadError('down')
         )
         raw = _plain_msg('Re: x')
-        ok, err = handler._deliver_inbound_subject_template_passthrough(
+        outcome = handler._deliver_inbound_subject_template_passthrough(
             smtp=None,
             raw_bytes=raw,
             mail_file=Path('/tmp/unused'),
@@ -359,14 +364,13 @@ class Issue292DaemonIntegrationTests(unittest.TestCase):
             from_addr='client-a@lab-a.example.test',
             referent_data={'username': 'refloc1'},
         )
-        self.assertFalse(ok)
-        self.assertEqual(err, 'template_db_error')
+        self.assertEqual(outcome, PASSTHROUGH_TEMPLATE_DB_ERROR)
 
-    def test_inactive_relationship_left_in_place(self) -> None:
+    def test_matched_smtp_failure_returns_retry(self) -> None:
         handler = self._handler()
-        handler._relationship_inactive_leave_in_place.return_value = True
-        raw = _plain_msg('Re: x')
-        ok, err = handler._deliver_inbound_subject_template_passthrough(
+        handler._stream_file_via_smtp = MagicMock(return_value=False)
+        raw = _plain_msg('Re: smtp fail')
+        outcome = handler._deliver_inbound_subject_template_passthrough(
             smtp=MagicMock(),
             raw_bytes=raw,
             mail_file=Path('/tmp/unused'),
@@ -375,7 +379,59 @@ class Issue292DaemonIntegrationTests(unittest.TestCase):
             from_addr='client-a@lab-a.example.test',
             referent_data={'username': 'refloc1'},
         )
-        self.assertFalse(ok)
+        self.assertEqual(outcome, PASSTHROUGH_RETRY)
+
+    def test_matched_journal_failure_returns_retry(self) -> None:
+        handler = self._handler()
+        with patch.object(self.mpd, 'journal_delivered', side_effect=RuntimeError('db')):
+            outcome = handler._deliver_inbound_subject_template_passthrough(
+                smtp=MagicMock(),
+                raw_bytes=_plain_msg('Re: journal'),
+                mail_file=Path('/tmp/unused'),
+                plan=self._plan(),
+                account_id=1,
+                from_addr='client-a@lab-a.example.test',
+                referent_data={'username': 'refloc1'},
+            )
+        self.assertEqual(outcome, PASSTHROUGH_RETRY)
+
+    def test_matched_rebuild_failure_returns_retry(self) -> None:
+        handler = self._handler()
+        with patch.object(
+            self.mpd,
+            'rebuild_inbound_subject_template',
+            return_value=MagicMock(success=False, temp_path=None, error='malformed_mime'),
+        ):
+            outcome = handler._deliver_inbound_subject_template_passthrough(
+                smtp=MagicMock(),
+                raw_bytes=_plain_msg('Re: bad'),
+                mail_file=Path('/tmp/unused'),
+                plan=self._plan(),
+                account_id=1,
+                from_addr='client-a@lab-a.example.test',
+                referent_data={'username': 'refloc1'},
+            )
+        self.assertEqual(outcome, PASSTHROUGH_RETRY)
+
+    def test_matched_inactive_on_second_check_returns_retry(self) -> None:
+        handler = self._handler()
+        handler._relationship_lookup.classify_inbound.return_value = (
+            RelationshipClassifyResult(
+                status=STATUS_INACTIVE,
+                relationship_id=3,
+                dto=None,
+            )
+        )
+        outcome = handler._deliver_inbound_subject_template_passthrough(
+            smtp=MagicMock(),
+            raw_bytes=_plain_msg('Re: inactive'),
+            mail_file=Path('/tmp/unused'),
+            plan=self._plan(),
+            account_id=1,
+            from_addr='client-a@lab-a.example.test',
+            referent_data={'username': 'refloc1'},
+        )
+        self.assertEqual(outcome, PASSTHROUGH_RETRY)
         handler._stream_file_via_smtp.assert_not_called()
 
     def test_attachment_message_not_zero_attachments_class(self) -> None:
@@ -386,36 +442,162 @@ class Issue292DaemonIntegrationTests(unittest.TestCase):
 
 
 class Issue292InboundProcessHookTests(unittest.TestCase):
-    """Source IMAP delete only after successful passthrough delivery."""
+    """zero_attachments hook must not dispose when template matched but delivery failed."""
 
     @classmethod
     def setUpClass(cls) -> None:
         cls.mpd = _load_daemon()
 
-    def test_dispose_imap_only_when_passthrough_returns_true(self) -> None:
-        handler = MagicMock()
-        handler._deliver_inbound_subject_template_passthrough = MagicMock(
-            return_value=(True, None)
-        )
-        # Simulate branch outcome mapping used in _deliver_to_local_smtp.
-        passthrough_ok, _ = handler._deliver_inbound_subject_template_passthrough()
-        plan = InboundDeliveryPlan(
+    def _active_plan(self) -> InboundDeliveryPlan:
+        return InboundDeliveryPlan(
             mode=InboundRoutingMode.RELATIONSHIP_LIVE,
             mail_from='clientloc1@testvps.loc',
             local_rcpts=['refloc1@testvps.loc'],
+            relationship_id=3,
+            local_target_email='refloc1@testvps.loc',
+            local_mailbox='refloc1@testvps.loc',
+            referent_name='refloc1',
+            client_name='client-a@lab-a.example.test',
+            external_mailbox='referent-a@lab-a.example.test',
         )
-        result = self.mpd.finalize_inbound_process_result(plan, passthrough_ok)
+
+    def _deliver_zero_attachments(
+        self,
+        handler,
+        *,
+        mail_path: Path,
+        passthrough_outcome: str | None = None,
+    ):
+        zero = InboundAttachmentClassification(
+            status='invalid',
+            reason='zero_attachments',
+            total_count=0,
+        )
+        referent = {'username': 'refloc1'}
+        account = {'id': 1, 'email': 'referent-a@lab-a.example.test'}
+        if passthrough_outcome is not None:
+            handler._deliver_inbound_subject_template_passthrough = MagicMock(
+                return_value=passthrough_outcome
+            )
+        with patch.object(
+            self.mpd, 'plan_inbound_delivery', return_value=self._active_plan()
+        ):
+            with patch.object(
+                self.mpd, 'classify_inbound_attachments', return_value=zero
+            ):
+                with patch.object(self.mpd, 'journal_disposed') as disposed:
+                    result = handler._deliver_to_local_smtp(
+                        mail_path, referent, account
+                    )
+        return result, disposed
+
+    def _handler_real(self):
+        handler = self.mpd.MailHandler(MagicMock(), MagicMock())
+        handler._relationship_lookup = MagicMock()
+        handler._relationship_lookup.classify_inbound.return_value = (
+            RelationshipClassifyResult(
+                status=STATUS_MATCHED,
+                relationship_id=3,
+                dto=_dto(),
+            )
+        )
+        handler._relationship_inactive_leave_in_place = MagicMock(return_value=False)
+        handler._passage_journal = MagicMock()
+        handler._subject_templates = MockTemplateSource(INITIAL_SUBJECT_TEMPLATES)
+        handler._stream_file_via_smtp = MagicMock(return_value=False)
+        return handler
+
+    def test_delivered_disposes_source(self) -> None:
+        handler = MagicMock(spec=self.mpd.MailHandler)
+        handler._deliver_inbound_subject_template_passthrough = MagicMock(
+            return_value=PASSTHROUGH_DELIVERED
+        )
+        handler._deliver_to_local_smtp = self.mpd.MailHandler._deliver_to_local_smtp.__get__(
+            handler, self.mpd.MailHandler
+        )
+        handler._relationship_lookup = MagicMock()
+        handler._passage_journal = MagicMock()
+        handler._relationship_inactive_leave_in_place = MagicMock(return_value=False)
+        raw = _plain_msg('Re: x')
+        with tempfile.NamedTemporaryFile(delete=False) as tmp:
+            tmp.write(raw)
+            path = Path(tmp.name)
+        try:
+            result, disposed = self._deliver_zero_attachments(
+                handler, mail_path=path, passthrough_outcome=PASSTHROUGH_DELIVERED
+            )
+        finally:
+            path.unlink(missing_ok=True)
         self.assertTrue(result.local_delivered)
         self.assertTrue(result.dispose_imap)
+        disposed.assert_not_called()
 
-        handler._deliver_inbound_subject_template_passthrough.return_value = (
-            False,
-            'template_db_error',
+    def test_retry_outcomes_leave_message_without_dispose(self) -> None:
+        raw = _plain_msg('Re: fail')
+        with tempfile.NamedTemporaryFile(delete=False) as tmp:
+            tmp.write(raw)
+            path = Path(tmp.name)
+        try:
+            for outcome in (
+                PASSTHROUGH_RETRY,
+                PASSTHROUGH_TEMPLATE_DB_ERROR,
+            ):
+                with self.subTest(outcome=outcome):
+                    handler = MagicMock(spec=self.mpd.MailHandler)
+                    handler._deliver_to_local_smtp = (
+                        self.mpd.MailHandler._deliver_to_local_smtp.__get__(
+                            handler, self.mpd.MailHandler
+                        )
+                    )
+                    handler._relationship_lookup = MagicMock()
+                    handler._passage_journal = MagicMock()
+                    handler._relationship_inactive_leave_in_place = MagicMock(
+                        return_value=False
+                    )
+                    result, disposed = self._deliver_zero_attachments(
+                        handler, mail_path=path, passthrough_outcome=outcome
+                    )
+                    self.assertFalse(result.local_delivered)
+                    self.assertFalse(result.dispose_imap)
+                    disposed.assert_not_called()
+        finally:
+            path.unlink(missing_ok=True)
+
+    def test_no_match_still_disposes(self) -> None:
+        handler = MagicMock(spec=self.mpd.MailHandler)
+        handler._deliver_to_local_smtp = self.mpd.MailHandler._deliver_to_local_smtp.__get__(
+            handler, self.mpd.MailHandler
         )
-        passthrough_ok, _ = handler._deliver_inbound_subject_template_passthrough()
-        result2 = self.mpd.finalize_inbound_process_result(plan, passthrough_ok)
-        self.assertFalse(result2.local_delivered)
-        self.assertFalse(result2.dispose_imap)
+        handler._relationship_lookup = MagicMock()
+        handler._passage_journal = MagicMock()
+        handler._relationship_inactive_leave_in_place = MagicMock(return_value=False)
+        raw = _plain_msg('No template here')
+        with tempfile.NamedTemporaryFile(delete=False) as tmp:
+            tmp.write(raw)
+            path = Path(tmp.name)
+        try:
+            result, disposed = self._deliver_zero_attachments(
+                handler, mail_path=path, passthrough_outcome=PASSTHROUGH_NO_MATCH
+            )
+        finally:
+            path.unlink(missing_ok=True)
+        self.assertFalse(result.local_delivered)
+        self.assertTrue(result.dispose_imap)
+        disposed.assert_called_once()
+
+    def test_matched_smtp_failure_hook_no_dispose(self) -> None:
+        handler = self._handler_real()
+        raw = _plain_msg('Re: smtp')
+        with tempfile.NamedTemporaryFile(delete=False) as tmp:
+            tmp.write(raw)
+            path = Path(tmp.name)
+        try:
+            result, disposed = self._deliver_zero_attachments(handler, mail_path=path)
+        finally:
+            path.unlink(missing_ok=True)
+        self.assertFalse(result.local_delivered)
+        self.assertFalse(result.dispose_imap)
+        disposed.assert_not_called()
 
 
 if __name__ == '__main__':

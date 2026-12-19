@@ -165,7 +165,7 @@ CREATE TABLE IF NOT EXISTS mail_passage_journal (
 
 -- Subject templates (REB-6 / DAT-23): auto-reply subject prefixes.
 CREATE TABLE IF NOT EXISTS subject_templates (
-    template VARCHAR(255) NOT NULL,
+    template VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
     PRIMARY KEY (template)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

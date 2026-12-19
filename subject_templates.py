@@ -20,6 +20,11 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_TEMPLATE_CACHE_TTL_SEC = 30.0
 
+PASSTHROUGH_NO_MATCH = 'no_match'
+PASSTHROUGH_DELIVERED = 'delivered'
+PASSTHROUGH_RETRY = 'retry'
+PASSTHROUGH_TEMPLATE_DB_ERROR = 'template_db_error'
+
 INITIAL_SUBJECT_TEMPLATES: tuple[str, ...] = (
     'Re:',
     'RE:',
