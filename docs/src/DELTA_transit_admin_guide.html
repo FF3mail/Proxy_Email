@@ -10,7 +10,7 @@
 <div class="title-block">
   <h1>DELTA-транзит</h1>
   <p><strong>Руководство системного администратора</strong></p>
-  <p>Версия дистрибутива: <strong>v3.4</strong></p>
+  <p>Версия дистрибутива: <strong>v3.5</strong></p>
   <p>Установщик: <code>delta-transit-install.sh</code> v3.1.0</p>
   <p>Применённые патчи: PROMPT 01–09, PROMPT V2.0, PROMPT 10–13, PROMPT 35, PROMPT 36</p>
   <p>Статус PROMPT 14: Не применён (см. Раздел 9)</p>
@@ -371,7 +371,91 @@ sudo systemctl status mail-proxy.service</pre>
 <p>Штатный перезапуск службы безопасен в любой момент. Входящие письма остаются в статусе UNSEEN до подтверждения
 локальной доставки, а исходящие сохраняются в <code>Maildir/new</code> референтов.</p>
 
-<p class="footer-note">DELTA-транзит: Руководство системного администратора v3.4</p>
+<h2>12. Шаблоны тем входящих писем без вложений</h2>
+
+<p>Страницы «Шаблоны тем» в панели нет, пункта меню тоже нет. Таблица <code>subject_templates</code> есть.
+Набор шаблонов меняют напрямую в базе <code>mail_proxy</code>.</p>
+
+<h3>12.1. Назначение</h3>
+
+<p>Входящее письмо известного отправителя работающей связи без вложений демон сверяет с шаблонами.
+Если начало темы совпадает с шаблоном, письмо пропускается референту как подтверждение получения:
+без вложений, с полной темой исходного письма (управляющие символы из темы убираются), текстовая часть пустая.
+Уведомление референту не отправляется.</p>
+
+<p>Начальный набор, который создают <code>schema.sql</code> и миграция <code>011</code>:
+<code>Re:</code>, <code>RE:</code>, <code>Re_</code>, <code>Re :</code>, <code>RE :</code>.
+Ключ таблицы — колонка <code>template VARCHAR(255)</code> с collation <code>utf8mb4_bin</code>,
+первичный ключ по <code>template</code>. Регистр различается: <code>Re:</code> и <code>RE:</code> — разные строки.</p>
+
+<h3>12.2. Правило сравнения</h3>
+
+<ul>
+  <li>Правило применяется только к <strong>входящему</strong> письму без вложений. Исходящее письмо без вложений
+      по шаблону не пропускается: оно утилизируется с причиной <code>zero_attachments</code>.</li>
+  <li>Тема берётся после разворачивания строк заголовка и раскодирования RFC 2047. Пробелы по краям не отбрасываются,
+      регистр не меняется, нормализации Unicode нет.</li>
+  <li>Совпадение — точный префикс: первые символы темы должны совпасть с шаблоном.
+      <code>Re: файл</code> подходит под <code>Re:</code>; <code>re: файл</code> под <code>Re:</code> не подходит;
+      <code>XRe: файл</code> не подходит.</li>
+  <li>Демон читает таблицу запросом <code>SELECT template FROM subject_templates ORDER BY template</code>
+      и берёт первый подошедший шаблон в этом порядке.</li>
+  <li>Пустой шаблон в таблице нельзя оставлять: пустая строка является префиксом любой темы.</li>
+</ul>
+
+<p>Письмо <strong>с</strong> вложением этим правилом не обрабатывается. Для входящего архива тема по-прежнему
+должна совпадать с именем файла. Входящее письмо без вложений, тема которого не начинается ни с одного шаблона,
+обрабатывается как раньше: утилизация с причиной <code>zero_attachments</code>.</p>
+
+<h3>12.3. Журнал</h3>
+
+<p>При успешной доставке в <code>mail_passage_journal</code> пишется <code>event_type=delivered</code>,
+направление <code>inbound</code>, причина <code>subject_template</code>, признак уведомления <code>0</code>.
+Вкладка «Прохождение писем» показывает такую строку как обычное доставленное входящее письмо;
+отдельной русской подписи для <code>subject_template</code> в языковом файле панели нет.
+Несовпавшее письмо без вложений попадает во вкладку «Нестандартные события» как
+<code>disposed</code> / <code>zero_attachments</code>.</p>
+
+<h3>12.4. Просмотр, добавление и удаление шаблона</h3>
+
+<p>Перед изменением сохраните резервную копию базы. Установщик резервную копию БД и конфигурации не делает.</p>
+
+<p>Подключение — через <code>/etc/mail-proxy/db.conf</code>, без пароля в argv:</p>
+
+<pre>umask 077
+APP_CNF="$(mktemp)"
+chmod 600 "$APP_CNF"
+python3 - /etc/mail-proxy/db.conf "$APP_CNF" &lt;&lt;'PY'
+import configparser
+import sys
+
+def cv(value: str) -&gt; str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+cfg = configparser.ConfigParser()
+cfg.read(sys.argv[1])
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    f.write("[client]\n")
+    f.write(f"user={cv(cfg.get('db', 'db_user'))}\n")
+    f.write(f"password={cv(cfg.get('db', 'db_pass'))}\n")
+PY
+mysql --defaults-file="$APP_CNF" mail_proxy -e "SELECT template FROM subject_templates ORDER BY template;"
+mysql --defaults-file="$APP_CNF" mail_proxy -e "INSERT INTO subject_templates (template) VALUES ('Ответ:');"
+mysql --defaults-file="$APP_CNF" mail_proxy -e "DELETE FROM subject_templates WHERE template = 'Ответ:';"
+rm -f "$APP_CNF"</pre>
+
+<p>Пишите шаблон точно, с нужным регистром и пробелами: ключ <code>utf8mb4_bin</code> это учитывает.
+<code>WHERE template = 'ответ:'</code> не удалит строку <code>Ответ:</code>.</p>
+
+<p>Перезапуск демона после изменения таблицы не нужен. Демон кэширует список шаблонов на 30 секунд
+и затем читает таблицу снова.</p>
+
+<p>Повторный запуск установщика снова применяет миграцию <code>011</code>: таблица создаётся, если её нет;
+collation ключа выставляется в <code>utf8mb4_bin</code>; пять начальных шаблонов снова вставляются.
+Если начальный шаблон удалили вручную, повторная установка вернёт его.</p>
+
+<p class="footer-note">DELTA-транзит: Руководство системного администратора v3.5</p>
 
 </body>
 </html>
