@@ -6,7 +6,7 @@ Authoritative markup for `docs/DELTA_transit_admin_guide.pdf`.
 
 | File | Purpose |
 |------|---------|
-| `DELTA_transit_admin_guide.html` | Full guide text (v3.4); edit here for content changes |
+| `DELTA_transit_admin_guide.html` | Full guide text (v3.5); edit here for content changes |
 | `admin_guide.css` | Print stylesheet for WeasyPrint full rebuild |
 
 ## Rebuild
