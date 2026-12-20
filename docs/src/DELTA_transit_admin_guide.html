@@ -440,16 +440,18 @@ with open(sys.argv[2], "w", encoding="utf-8") as f:
     f.write(f"user={cv(cfg.get('db', 'db_user'))}\n")
     f.write(f"password={cv(cfg.get('db', 'db_pass'))}\n")
 PY
-mysql --defaults-file="$APP_CNF" mail_proxy -e "SELECT template FROM subject_templates ORDER BY template;"
-mysql --defaults-file="$APP_CNF" mail_proxy -e "INSERT INTO subject_templates (template) VALUES ('Ответ:');"
-mysql --defaults-file="$APP_CNF" mail_proxy -e "DELETE FROM subject_templates WHERE template = 'Ответ:';"
+mysql --defaults-file="$APP_CNF" --default-character-set=utf8mb4 mail_proxy -e "SELECT template FROM subject_templates ORDER BY template;"
+mysql --defaults-file="$APP_CNF" --default-character-set=utf8mb4 mail_proxy -e "INSERT INTO subject_templates (template) VALUES ('Ответ:');"
+mysql --defaults-file="$APP_CNF" --default-character-set=utf8mb4 mail_proxy -e "DELETE FROM subject_templates WHERE template = 'Ответ:';"
 rm -f "$APP_CNF"</pre>
 
-<p>Пишите шаблон точно, с нужным регистром и пробелами: ключ <code>utf8mb4_bin</code> это учитывает.
+<p>Параметр <code>--default-character-set=utf8mb4</code> задаёт кодировку клиента mysql явно.
+Пишите шаблон точно, с нужным регистром и пробелами: ключ <code>utf8mb4_bin</code> это учитывает.
 <code>WHERE template = 'ответ:'</code> не удалит строку <code>Ответ:</code>.</p>
 
 <p>Перезапуск демона после изменения таблицы не нужен. Демон кэширует список шаблонов на 30 секунд
-и затем читает таблицу снова.</p>
+и затем читает таблицу снова. Срок кэша 30 секунд и отсутствие необходимости перезапуска взяты из кода
+(<code>subject_templates.py</code>).</p>
 
 <p>Повторный запуск установщика снова применяет миграцию <code>011</code>: таблица создаётся, если её нет;
 collation ключа выставляется в <code>utf8mb4_bin</code>; пять начальных шаблонов снова вставляются.
