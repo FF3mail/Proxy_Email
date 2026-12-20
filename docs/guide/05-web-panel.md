@@ -18,7 +18,7 @@
 Защита панели — **два слоя** (в таком порядке):
 
 1. **Сетевой allow-list** (`checkLocalNetworkAccess()` в PHP) — запросы вне частных диапазонов получают **403 Access Denied** без формы входа.
-2. **Вход оператора** (с PROMPT-24) — после прохождения allow-list все страницы, кроме `login` / `login_submit`, требуют активную сессию `panel_admins`.
+2. **Вход оператора** — после прохождения allow-list все страницы, кроме `login` / `login_submit`, требуют активную сессию `panel_admins`.
 
 ### Сетевое ограничение (первый слой)
 
@@ -100,8 +100,6 @@ mysql -u root -p mail_proxy -e \
 | `clients` | Связи с клиентами — четыре независимых ящика на каждую связь |
 
 Редактирование выполняется в нативных `<dialog>` (shell: `panel-modal.js` / `panel-modal.css`). После сохранения или ошибки валидации оператор возвращается на ту же карточку и вкладку (`return_to`, `tab`).
-
-Подробный отчёт по рефакторингу UI: [PROMPT-UI-panel-modernization.md](../reports/PROMPT-UI-panel-modernization.md).
 
 ---
 
@@ -203,7 +201,7 @@ independent external client, external referent, local client, and local referent
 
 Страница читает **только** таблицу `mail_passage_journal` (не debug-лог демона):
 
-1. **Прохождение писем** — строки `event_type=delivered` в человекочитаемом виде (исходящие и входящие формулировки по реестру решений PROMPT-79 §5).
+1. **Прохождение писем** — строки `event_type=delivered` в человекочитаемом виде (исходящие и входящие формулировки по реестру решений проекта).
 2. **Нестандартные события** — строки `event_type=disposed` и `event_type=skipped` (пропущенные вложения) с причиной, колонками Event/Detail и признаком уведомления референта.
 
 Метки времени в журнале — **UTC** (записываются демоном в application code). Требуются миграции `004_mail_passage_journal.sql` и `005_mail_passage_journal_skipped.sql`.

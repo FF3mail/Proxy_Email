@@ -218,7 +218,7 @@ fastcgi_param HTTP_X_FORWARDED_FOR $proxy_add_x_forwarded_for;
 
 ---
 
-## 4.11. Inbound attachment policy (PROMPT-79.2d)
+## 4.11. Inbound attachment policy
 
 Код: `attachment_policy.py`, точка входа демона — `classify_inbound_attachments`.
 
@@ -235,8 +235,7 @@ fastcgi_param HTTP_X_FORWARDED_FOR $proxy_add_x_forwarded_for;
 `deliver_indexes` через `rebuild_inbound_fanout` (без собственной
 фильтрации расширений). Дочерний Subject = sanitized filename (D8).
 
-`DISPOSAL_MISSING_FILENAME` / inline policy (PROMPT-79.2e): see decisions log
-and `docs/reports/PROMPT-79-2e-inline-missing-filename-dispose.md`. Shared
+`DISPOSAL_MISSING_FILENAME` / inline policy: см. журнал решений проекта. Shared
 enumerator: rebuild imports `enumerate_attachable_parts` from this module.
 
 ---
