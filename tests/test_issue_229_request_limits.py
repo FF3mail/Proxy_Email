@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import re
 import unittest
 from pathlib import Path
@@ -14,7 +15,7 @@ VERIFY_REGRESSION = _REPO / "scripts" / "verify-install-regression.sh"
 GUIDE_CONFIG = _REPO / "docs" / "guide" / "04-configuration.md"
 GUIDE_REQUIREMENTS = _REPO / "docs" / "guide" / "02-requirements.md"
 BUILD_ADMIN_GUIDE = _REPO / "docs" / "build_admin_guide.py"
-ADMIN_GUIDE_HTML = _REPO / "docs" / "src" / "DELTA_transit_admin_guide.html"
+GUIDE_DIR = _REPO / "docs" / "guide"
 
 # LIM-5 panel body limits (not Postfix message_size_limit, MariaDB packet, etc.).
 LIM5_NGINX = "2M"
@@ -48,6 +49,15 @@ def _non_comment_text(path: Path) -> str:
         if not line.lstrip().startswith("#")
     ]
     return "\n".join(lines)
+
+
+def _load_build_admin_guide_module():
+    spec = importlib.util.spec_from_file_location("build_admin_guide", BUILD_ADMIN_GUIDE)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("cannot load build_admin_guide.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _assignments(text: str) -> dict[str, str]:
@@ -121,14 +131,32 @@ class Issue229RequestLimitsTests(unittest.TestCase):
         self.assertNotIn("**512M**", requirements)
 
         build_py = BUILD_ADMIN_GUIDE.read_text(encoding="utf-8")
-        self.assertIn('"client_max_body_size", "2M"', build_py)
-        self.assertIn('"upload_max_filesize", "2M"', build_py)
-        self.assertIn('"memory_limit", "256M"', build_py)
+        self.assertIn('GUIDE_DIR = ROOT / "docs" / "guide"', build_py)
+        self.assertIn('"04-configuration.md"', build_py)
+        self.assertTrue(GUIDE_DIR.is_dir())
+        self.assertTrue((GUIDE_DIR / "04-configuration.md").is_file())
 
-        html = ADMIN_GUIDE_HTML.read_text(encoding="utf-8")
-        self.assertIn("<td>2M</td><td>Лимит тела HTTP-запроса", html)
-        self.assertIn("<td>2M</td><td>Лимит загружаемого файла", html)
-        self.assertIn("<td>256M</td><td>Лимит памяти PHP-процесса", html)
+        build_mod = _load_build_admin_guide_module()
+        self.assertEqual(build_mod.GUIDE_DIR.resolve(), GUIDE_DIR.resolve())
+        self.assertIn("04-configuration.md", build_mod.CHAPTERS)
+        corpus = build_mod._load_markdown_corpus()
+        self.assertIn(
+            "| Nginx | `client_max_body_size` | 2M | Лимит тела HTTP-запроса",
+            corpus,
+        )
+
+        self.assertIn(
+            "| Nginx | `client_max_body_size` | 2M | Лимит тела HTTP-запроса",
+            config,
+        )
+        self.assertIn(
+            "| PHP | `upload_max_filesize` | 2M | Лимит загружаемого файла",
+            config,
+        )
+        self.assertIn(
+            "| PHP | `memory_limit` | 256M | Лимит памяти PHP-процесса",
+            config,
+        )
 
 
 if __name__ == "__main__":

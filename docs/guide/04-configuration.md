@@ -125,15 +125,15 @@ Environment=MAX_INBOUND_MESSAGE_BYTES=104857600
 
 Значения из `configure_limits.sh`:
 
-| Компонент | Параметр | Значение |
-|-----------|----------|----------|
-| Postfix | `message_size_limit` | 209715200 (~200 МБ) |
-| Postfix | `mailbox_size_limit` | 314572800 (~300 МБ) |
-| Nginx | `client_max_body_size` | 2M |
-| PHP | `upload_max_filesize` | 2M |
-| PHP | `post_max_size` | 2M |
-| PHP | `memory_limit` | 256M |
-| MariaDB | `max_allowed_packet` | 256M |
+| Компонент | Параметр | Значение | Назначение |
+|-----------|----------|----------|------------|
+| Postfix | `message_size_limit` | 209715200 (~200 МБ) | Максимальный размер письма |
+| Postfix | `mailbox_size_limit` | 314572800 (~300 МБ) | Максимальный размер ящика |
+| Nginx | `client_max_body_size` | 2M | Лимит тела HTTP-запроса веб-панели |
+| PHP | `upload_max_filesize` | 2M | Лимит загружаемого файла |
+| PHP | `post_max_size` | 2M | Лимит тела POST-запроса панели |
+| PHP | `memory_limit` | 256M | Лимит памяти PHP-процесса |
+| MariaDB | `max_allowed_packet` | 256M | Макс. размер пакета для крупных данных |
 
 После изменения лимитов перезапустите затронутые сервисы (скрипт делает это автоматически).
 

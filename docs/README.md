@@ -14,7 +14,7 @@
 |--------|------------|
 | [guide/README.md](guide/README.md) | Руководство оператора: установка, настройка, панель, эксплуатация (10 глав) |
 | [guide/10-deployment-checklist.md](guide/10-deployment-checklist.md) | **Актуальный** чек-лист развёртывания / GO–NO-GO |
-| [DELTA_transit_admin_guide.pdf](DELTA_transit_admin_guide.pdf) | Формальный справочник администратора (PDF) |
+| [DELTA_transit_admin_guide.pdf](DELTA_transit_admin_guide.pdf) | Формальный справочник администратора (PDF из `guide/`) |
 
 ---
 
@@ -49,7 +49,7 @@
 
 ## Сборка документации
 
-Скрипты `build_admin_guide.*` и каталог `src/` — генерация PDF; не относятся к runtime системы.
+Скрипты `build_admin_guide.*` и каталог `guide/` (Markdown + `admin_guide_print.css`) — генерация PDF; не относятся к runtime системы.
 
 ---
 
