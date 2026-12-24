@@ -12,15 +12,26 @@
 
 ## 3.2. Подготовка
 
-### Шаг 1. Скопируйте дистрибутив на сервер
+### Шаг 1. Получите архив поставки на сервер (INS-16, INS-17)
+
+1. Скопируйте на сервер **файл архива** и **файл контрольной суммы SHA-256** (обязательная часть поставки).
+2. Проверьте сумму **до** распаковки:
 
 ```bash
-cd /root
-git clone https://github.com/FF3mail/Proxy_Email.git
-cd Proxy_Email
+sha256sum -c delta-transit-<version>.tar.gz.sha256
 ```
 
-Или скопируйте архив и распакуйте в каталог, где лежат `mail-proxy-daemon.py`, `schema.sql`, папка `web/`.
+При несовпадении суммы архив **не используйте**.
+
+3. Распакуйте архив в рабочий каталог, где должны оказаться `delta-transit-install.sh`, `mail-proxy-daemon.py`, `schema.sql`, каталог `web/`:
+
+```bash
+mkdir -p /[REDACTED]/delta-transit-install
+tar -xzf delta-transit-<version>.tar.gz -C /[REDACTED]/delta-transit-install
+cd /[REDACTED]/delta-transit-install
+```
+
+> **Комментарий:** клон репозитория git на сервере **не требуется** и не является способом поставки для эксплуатации. Установщик берёт файлы из **текущего каталога** распакованного архива.
 
 ### Шаг 2. Убедитесь, что базовая почта работает
 
