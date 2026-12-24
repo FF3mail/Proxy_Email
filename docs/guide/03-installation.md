@@ -26,9 +26,9 @@ sha256sum -c delta-transit-<version>.tar.gz.sha256
 3. Распакуйте архив в рабочий каталог, где должны оказаться `delta-transit-install.sh`, `mail-proxy-daemon.py`, `schema.sql`, каталог `web/`:
 
 ```bash
-mkdir -p /[REDACTED]/delta-transit-install
-tar -xzf delta-transit-<version>.tar.gz -C /[REDACTED]/delta-transit-install
-cd /[REDACTED]/delta-transit-install
+mkdir -p /opt/delta-transit-install
+tar -xzf delta-transit-<version>.tar.gz -C /opt/delta-transit-install
+cd /opt/delta-transit-install
 ```
 
 > **Комментарий:** клон репозитория git на сервере **не требуется** и не является способом поставки для эксплуатации. Установщик берёт файлы из **текущего каталога** распакованного архива.
@@ -48,8 +48,7 @@ echo "test" | mail -s "preflight" user@yourdomain.local
 # Больше воркеров PHP-FPM на мощном сервере
 export PHP_FPM_MAX_CHILDREN=20
 
-# Зеркало pip при медленном PyPI
-export PARAM_PIP_MIRROR="https://pypi.org/simple/"
+# Зеркало PyPI задаётся интерактивно в Preflight (ask_pip_mirror), не через export.
 ```
 
 ---

@@ -17,14 +17,6 @@ GUIDE_VERSION = "4.3"
 CODE_COMMIT = "53eabd57e7014008ed03c0ae3863f053b029aec4"
 CODE_COMMIT_SHORT = "53eabd5"
 
-# LIM-5 panel HTTP limits — same values as configure_limits.sh / SPEC LIM-5.
-# tests/test_issue_229_request_limits.py asserts these literals stay in this file.
-PANEL_LIMIT_DOC_MARKERS = (
-    '"client_max_body_size", "2M"',
-    '"upload_max_filesize", "2M"',
-    '"memory_limit", "256M"',
-)
-
 CHAPTERS = (
     "01-overview.md",
     "02-requirements.md",
