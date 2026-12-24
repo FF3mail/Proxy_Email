@@ -116,7 +116,6 @@ def _build_html(corpus_md: str, build_date: str) -> str:
 <nav class="toc" id="table-of-contents">
 {toc_html}
 </nav>
-<div class="page-break"></div>
 <main class="guide-body">
 {body_html}
 </main>
