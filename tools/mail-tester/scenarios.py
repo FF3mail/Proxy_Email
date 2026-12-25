@@ -51,7 +51,11 @@ SCENARIOS: List[Scenario] = [
             'объединяются (REB-1, REB-2). Тема исходного письма для чистых изображений '
             'не проверяется (REB-3). См. ACC-42.'
         ),
-        sources=[_u('docs/SPEC.md', 813), _u('attachment_policy.py', 44)],
+        sources=[
+            _u('docs/SPEC.md', 813),
+            _u('docs/SPEC.md', 178),
+            _u('attachment_policy.py', 645),
+        ],
     ),
     Scenario(
         id='inbound_wrong_subject',
@@ -142,11 +146,18 @@ SCENARIOS: List[Scenario] = [
         tab='client',
         send_description_ru='Вложение message/rfc822 + a.zip.',
         expected_ru=(
-            'Частичная доставка: a.zip доставляется (INB-11), nested_message skipped в журнале; '
-            'SPEC требует складирование исходника (INB-11). Код: после доставки допустимых '
-            'частей исходное помечается Seen, складирования нет (DEV-22). ACC-48/49.'
+            'Доставляется одно локальное письмо с вложением a.zip (Subject = a.zip). '
+            'Вложение message/rfc822 с disposition attachment не извлекается: journal skipped, '
+            'причина nested_message. Исходное письмо остаётся во внешнем ящике с \\Seen, '
+            'не удаляется (partial_inbound_extraction). SPEC INB-11: складировать исходник — '
+            'в коде хранилища нет (DEV-22). См. ACC-49; ACC-48 шаг 2 — только nested, без доставки.'
         ),
-        sources=[_u('docs/SPEC.md', 859), _u('mail-proxy-daemon.py', 1916)],
+        sources=[
+            _u('docs/SPEC.md', 859),
+            _u('attachment_policy.py', 562),
+            _u('mail-proxy-daemon.py', 1927),
+            _u('relationship_routing.py', 321),
+        ],
     ),
     Scenario(
         id='inbound_unknown_sender_hint',
@@ -183,7 +194,11 @@ SCENARIOS: List[Scenario] = [
             'Доставка успешна: Subject исходящего = Photo.JPG, тема исходного не проверяется '
             '(REB-3, D-100). ACC-53.'
         ),
-        sources=[_u('docs/SPEC.md', 890), _u('attachment_policy.py', 5)],
+        sources=[
+            _u('docs/SPEC.md', 890),
+            _u('attachment_policy.py', 458),
+            _u('message_rebuild.py', 401),
+        ],
     ),
     Scenario(
         id='outbound_template_subject',
