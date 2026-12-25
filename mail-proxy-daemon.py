@@ -1656,7 +1656,12 @@ class MailHandler:
                 finally:
                     if large_held:
                         LARGE_MESSAGE_GATE.release()
-            mail.close()
+            # RFC 3501 CLOSE silently expunges every \Deleted message in the
+            # selected mailbox, including messages this daemon did not flag.
+            # _expunge_uid already removes only the processed UID (UID EXPUNGE
+            # with UIDPLUS; plain EXPUNGE without UIDPLUS only when that UID
+            # is the sole \Deleted message). LOGOUT ends the session without
+            # CLOSE, so a foreign \Deleted message stays in the mailbox.
             mail.logout()
         except Exception as e:
             logger.error(f"IMAP session exception for {acc['email']}: {e}")
