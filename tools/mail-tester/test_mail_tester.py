@@ -186,6 +186,157 @@ class FormLoadDoesNotWipeDefaultsTests(unittest.TestCase):
                 settings_store.settings_path = orig  # type: ignore[method-assign]
 
 
+class SentCopyStoreTests(unittest.TestCase):
+    def test_save_writes_exact_eml_attachments_and_sha256(self) -> None:
+        from datetime import datetime
+        import hashlib
+
+        from sent_store import save_sent_copy
+
+        raw = build_message(
+            'inbound_normal',
+            from_addr='a@x.test',
+            to_addr='b@x.test',
+            oversize_bytes=0,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = save_sent_copy(
+                raw,
+                'inbound_normal',
+                tmp,
+                when=datetime(2026, 12, 25, 14, 30, 0),
+            )
+            self.assertEqual(saved.eml_path.read_bytes(), raw)
+            self.assertTrue(saved.attachments_dir.is_dir())
+            self.assertEqual(saved.attachments_dir.name, saved.eml_path.stem)
+            att = saved.attachments_dir / 'a.zip'
+            self.assertTrue(att.is_file())
+            listing = saved.sha256_path.read_text(encoding='utf-8')
+            self.assertIn(hashlib.sha256(raw).hexdigest(), listing)
+            self.assertIn(hashlib.sha256(att.read_bytes()).hexdigest(), listing)
+            self.assertIn('a.zip', listing)
+
+    def test_unsafe_attachment_name_cannot_escape_folder(self) -> None:
+        from email.mime.application import MIMEApplication
+        from email.mime.multipart import MIMEMultipart
+
+        from sent_store import extract_attachments, safe_attachment_filename, save_sent_copy
+
+        self.assertEqual(safe_attachment_filename('../../Windows/evil.exe', 1), 'evil.exe')
+        self.assertEqual(safe_attachment_filename(r'..\..\secret.exe', 1), 'secret.exe')
+        self.assertEqual(safe_attachment_filename('C:/Windows/x.exe', 1), 'x.exe')
+        self.assertNotIn('..', safe_attachment_filename('..', 3))
+
+        mixed = MIMEMultipart()
+        mixed['From'] = 'a@x.test'
+        mixed['To'] = 'b@x.test'
+        part = MIMEApplication(b'MZ', Name='../../escape.exe')
+        part.add_header('Content-Disposition', 'attachment', filename='../../escape.exe')
+        mixed.attach(part)
+        raw = mixed.as_bytes()
+        names = [name for name, _payload in extract_attachments(raw)]
+        self.assertEqual(names, ['escape.exe'])
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = save_sent_copy(raw, 'inbound_disallowed_ext', tmp)
+            written = list(saved.attachments_dir.iterdir())
+            self.assertEqual(len(written), 1)
+            written[0].resolve().relative_to(saved.attachments_dir.resolve())
+            self.assertEqual(written[0].name, 'escape.exe')
+            self.assertFalse((Path(tmp) / 'escape.exe').exists())
+
+    def test_disallowed_exe_attachment_stays_harmless_mz_bytes(self) -> None:
+        from sent_store import extract_attachments
+
+        raw = build_message(
+            'inbound_disallowed_ext',
+            from_addr='a@x.test',
+            to_addr='b@x.test',
+            oversize_bytes=0,
+        )
+        attachments = extract_attachments(raw)
+        self.assertEqual(len(attachments), 1)
+        name, payload = attachments[0]
+        self.assertEqual(name, 'x.exe')
+        self.assertEqual(payload, b'MZ')
+        self.assertFalse(payload.startswith(b'MZ\x90'))
+
+    def test_failed_send_saves_nothing(self) -> None:
+        from unittest.mock import patch
+
+        from mail_tester import MailTesterApp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings_path = Path(tmp) / 'mail_tester_settings.json'
+            sent_dir = Path(tmp) / 'sent'
+            orig = settings_store.settings_path
+            settings_store.settings_path = lambda: settings_path  # type: ignore[method-assign]
+            app = None
+            try:
+                app = MailTesterApp()
+                app.window.update_idletasks()
+                app._widgets['client']['login'].delete(0, 'end')
+                app._widgets['client']['login'].insert(0, 'a@x.test')
+                app._widgets['client']['to'].delete(0, 'end')
+                app._widgets['client']['to'].insert(0, 'b@x.test')
+                app._widgets['client']['host'].delete(0, 'end')
+                app._widgets['client']['host'].insert(0, '127.0.0.1')
+                app.entry_sent_dir.delete(0, 'end')
+                app.entry_sent_dir.insert(0, str(sent_dir))
+                with patch('mail_tester.deliver_client_message', side_effect=RuntimeError('smtp down')):
+                    with patch('mail_tester.messagebox.showerror'):
+                        app._send('client')
+                leftovers = list(Path(tmp).rglob('*'))
+                saved_files = [
+                    p for p in leftovers if p.suffix in {'.eml', '.sha256'} or p.parent == sent_dir
+                ]
+                self.assertEqual(saved_files, [])
+                self.assertFalse(sent_dir.exists())
+            finally:
+                if app is not None:
+                    app.window.destroy()
+                settings_store.settings_path = orig  # type: ignore[method-assign]
+
+    def test_successful_append_saves_copy(self) -> None:
+        from unittest.mock import patch
+
+        from mail_tester import MailTesterApp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings_path = Path(tmp) / 'mail_tester_settings.json'
+            sent_dir = Path(tmp) / 'sent'
+            orig = settings_store.settings_path
+            settings_store.settings_path = lambda: settings_path  # type: ignore[method-assign]
+            app = None
+            try:
+                app = MailTesterApp()
+                app.window.update_idletasks()
+                app.var_imap_append.set(True)
+                app._widgets['client']['login'].delete(0, 'end')
+                app._widgets['client']['login'].insert(0, 'a@x.test')
+                app._widgets['client']['to'].delete(0, 'end')
+                app._widgets['client']['to'].insert(0, 'b@x.test')
+                app._widgets['client']['referent_imap_host'].delete(0, 'end')
+                app._widgets['client']['referent_imap_host'].insert(0, 'imap.example.test')
+                app._widgets['client']['referent_imap_login'].delete(0, 'end')
+                app._widgets['client']['referent_imap_login'].insert(0, 'ref@x.test')
+                app.entry_sent_dir.delete(0, 'end')
+                app.entry_sent_dir.insert(0, str(sent_dir))
+                with patch(
+                    'mail_tester.deliver_client_message',
+                    return_value=('imap_append', '', 'IMAP APPEND INBOX OK'),
+                ):
+                    app._send('client')
+                emls = list(sent_dir.glob('*.eml'))
+                self.assertEqual(len(emls), 1)
+                self.assertTrue(emls[0].name.endswith('_inbound_normal.eml'))
+                self.assertTrue((sent_dir / (emls[0].stem + '.sha256')).is_file())
+                self.assertTrue((sent_dir / emls[0].stem / 'a.zip').is_file())
+            finally:
+                if app is not None:
+                    app.window.destroy()
+                settings_store.settings_path = orig  # type: ignore[method-assign]
+
+
 class SmokeSmtpSendTests(unittest.TestCase):
     def test_smoke_local_smtp(self) -> None:
         from local_smtp_server import LocalSmtpServer

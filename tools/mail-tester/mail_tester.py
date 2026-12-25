@@ -12,6 +12,7 @@ from scenarios import SCENARIOS, scenario_by_id, scenarios_for_tab
 from settings_store import load_settings, save_settings
 from delivery import ImapAppendFailed, deliver_client_message
 from transport import MailAccount, send_smtp, test_connection
+from sent_store import resolve_sent_dir, save_sent_copy
 
 
 class MailTesterApp:
@@ -51,6 +52,13 @@ class MailTesterApp:
         ttk.Label(global_row, text='Префикс шаблона темы:').grid(row=0, column=2, sticky=tk.W)
         self.entry_template = ttk.Entry(global_row, width=12)
         self.entry_template.grid(row=0, column=3, sticky=tk.W, padx=4)
+        ttk.Label(global_row, text='Папка отправленных:').grid(row=1, column=0, sticky=tk.W, pady=2)
+        self.entry_sent_dir = ttk.Entry(global_row, width=40)
+        self.entry_sent_dir.grid(row=1, column=1, columnspan=2, sticky=tk.EW, padx=4, pady=2)
+        ttk.Button(global_row, text='Открыть папку', command=self._open_sent_folder).grid(
+            row=1, column=3, sticky=tk.W, padx=4, pady=2
+        )
+        global_row.columnconfigure(1, weight=1)
         self.log = scrolledtext.ScrolledText(self.window, height=12, state=tk.DISABLED)
         self.log.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
 
@@ -198,6 +206,8 @@ class MailTesterApp:
         self.entry_oversize.insert(0, str(self.settings.get('oversize_bytes', 0)))
         self.entry_template.delete(0, tk.END)
         self.entry_template.insert(0, str(self.settings.get('template_prefix', 'Re: ')))
+        self.entry_sent_dir.delete(0, tk.END)
+        self.entry_sent_dir.insert(0, str(self.settings.get('sent_folder', 'sent')))
 
     def _save_from_form(self) -> None:
         if getattr(self, '_loading', False):
@@ -228,6 +238,7 @@ class MailTesterApp:
         except ValueError:
             pass
         self.settings['template_prefix'] = self.entry_template.get()
+        self.settings['sent_folder'] = self.entry_sent_dir.get().strip() or 'sent'
         save_settings(self.settings)
 
     def _account_from_tab(self, tab_key: str) -> MailAccount:
@@ -241,6 +252,29 @@ class MailTesterApp:
             password=w['password'].get(),
             allow_self_signed=allow,
         )
+
+    def _open_sent_folder(self) -> None:
+        import os
+        import subprocess
+        import sys
+
+        self._save_from_form()
+        path = resolve_sent_dir(self.entry_sent_dir.get())
+        path.mkdir(parents=True, exist_ok=True)
+        if sys.platform == 'win32':
+            os.startfile(path)  # type: ignore[attr-defined]
+        else:
+            subprocess.Popen(['xdg-open', str(path)])
+
+    def _save_after_success(self, raw: bytes, scenario_id: str) -> None:
+        try:
+            saved = save_sent_copy(raw, scenario_id, self.entry_sent_dir.get())
+        except Exception as exc:
+            self._append_line(f'Письмо ушло, но сохранить копию не удалось: {exc}')
+            return
+        self._append_line(f'Сохранено письмо: {saved.eml_path}')
+        self._append_line(f'Вложения: {saved.attachments_dir}')
+        self._append_line(f'SHA256: {saved.sha256_path}')
 
     def _append_line(self, text: str) -> None:
         import datetime
@@ -302,6 +336,7 @@ class MailTesterApp:
                     envelope_to=to_addr,
                 )
                 self._append_line(f'IMAP APPEND  {summary}')
+                self._save_after_success(raw, sid)
                 return
             if tab_key == 'client':
                 _channel, mid, summary = deliver_client_message(
@@ -315,6 +350,7 @@ class MailTesterApp:
             else:
                 mid, summary = send_smtp(account, raw, from_addr, to_addr)
             self._append_line(f'Message-ID={mid or "(нет)"}  Ответ: {summary}')
+            self._save_after_success(raw, sid)
         except ImapAppendFailed as exc:
             self._append_line(f'IMAP APPEND  {exc}')
             messagebox.showerror('IMAP', str(exc))

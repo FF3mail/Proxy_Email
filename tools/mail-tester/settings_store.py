@@ -40,6 +40,7 @@ def default_settings() -> Dict[str, Any]:
         'allow_self_signed': False,
         'oversize_bytes': 200 * 1024 * 1024 + 1,
         'template_prefix': 'Re: ',
+        'sent_folder': 'sent',
         'last_scenario_client': 'inbound_normal',
         'last_scenario_referent': 'outbound_normal',
     }
@@ -76,6 +77,7 @@ def load_settings() -> Dict[str, Any]:
         'allow_self_signed',
         'oversize_bytes',
         'template_prefix',
+        'sent_folder',
         'last_scenario_client',
         'last_scenario_referent',
     ):
