@@ -142,6 +142,50 @@ class ImapAppendDeliveryTests(unittest.TestCase):
                 smtp.assert_not_called()
 
 
+class ImapAppendWireTests(unittest.TestCase):
+    def test_append_leaves_unseen_and_uses_real_internaldate(self) -> None:
+        from unittest.mock import MagicMock, patch
+
+        from transport import imap_append_inbox
+
+        imap = MagicMock()
+        imap.append.return_value = ('OK', [b'APPEND completed'])
+        acct = MailAccount('imap.example.test', 993, 'ssl', 'u', 'p', allow_self_signed=True)
+        with patch('transport.imaplib.IMAP4_SSL', return_value=imap):
+            ok, summary = imap_append_inbox(acct, b'From: a@x.test\r\n\r\n')
+        self.assertTrue(ok)
+        self.assertEqual(summary, 'IMAP APPEND INBOX OK')
+        args = imap.append.call_args[0]
+        self.assertEqual(args[0], 'INBOX')
+        self.assertIsNone(args[1])
+        self.assertIsInstance(args[2], str)
+        self.assertTrue(args[2].startswith('"'))
+        imap.login.assert_called_once()
+        imap.logout.assert_called_once()
+
+
+class FormLoadDoesNotWipeDefaultsTests(unittest.TestCase):
+    def test_load_keeps_template_prefix_and_referent_port(self) -> None:
+        from mail_tester import MailTesterApp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'mail_tester_settings.json'
+            orig = settings_store.settings_path
+            settings_store.settings_path = lambda: path  # type: ignore[method-assign]
+            app = None
+            try:
+                app = MailTesterApp()
+                app.window.update_idletasks()
+                self.assertEqual(app.entry_template.get(), 'Re: ')
+                self.assertEqual(app._widgets['referent']['port'].get(), '587')
+                self.assertEqual(app._widgets['referent']['encryption'].get(), 'starttls')
+                self.assertEqual(app._widgets['client']['port'].get(), '587')
+            finally:
+                if app is not None:
+                    app.window.destroy()
+                settings_store.settings_path = orig  # type: ignore[method-assign]
+
+
 class SmokeSmtpSendTests(unittest.TestCase):
     def test_smoke_local_smtp(self) -> None:
         from local_smtp_server import LocalSmtpServer

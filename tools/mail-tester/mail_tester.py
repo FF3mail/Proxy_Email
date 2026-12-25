@@ -20,8 +20,10 @@ class MailTesterApp:
         self.window.title('Proxy Mail Tester')
         self.settings = load_settings()
         self._passwords: Dict[str, str] = {}
+        self._loading = True
         self._build_ui()
         self._load_into_form()
+        self._loading = False
 
     def _build_ui(self) -> None:
         nb = ttk.Notebook(self.window)
@@ -198,6 +200,8 @@ class MailTesterApp:
         self.entry_template.insert(0, str(self.settings.get('template_prefix', 'Re: ')))
 
     def _save_from_form(self) -> None:
+        if getattr(self, '_loading', False):
+            return
         for tab_key in ('client', 'referent'):
             w = self._widgets[tab_key]
             sec = self.settings[tab_key]

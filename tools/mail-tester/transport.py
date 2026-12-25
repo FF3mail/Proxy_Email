@@ -5,6 +5,7 @@ from __future__ import annotations
 import imaplib
 import smtplib
 import ssl
+import time
 from dataclasses import dataclass
 from email import message_from_bytes, policy
 from typing import Optional, Tuple
@@ -94,10 +95,12 @@ def imap_append_inbox(account: MailAccount, raw_message: bytes) -> Tuple[bool, s
     else:
         imap = imaplib.IMAP4(host, account.port)
     imap.login(account.login, account.password)
+    # Leave the message UNSEEN: the daemon polls UID SEARCH UNSEEN.
+    # Time2Internaldate(None) raises on Python 3.14.
     typ, data = imap.append(
         'INBOX',
-        '\\Seen',
-        imaplib.Time2Internaldate(None),
+        None,
+        imaplib.Time2Internaldate(time.time()),
         raw_message,
     )
     imap.logout()
