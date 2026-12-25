@@ -10,7 +10,8 @@ from typing import Any, Dict, Optional
 from builders import build_message
 from scenarios import SCENARIOS, scenario_by_id, scenarios_for_tab
 from settings_store import load_settings, save_settings
-from transport import MailAccount, imap_append_inbox, send_smtp, test_connection
+from delivery import ImapAppendFailed, deliver_client_message
+from transport import MailAccount, send_smtp, test_connection
 
 
 class MailTesterApp:
@@ -288,13 +289,31 @@ class MailTesterApp:
                     password=w['referent_imap_password'].get(),
                     allow_self_signed=bool(self.var_self_signed.get()),
                 )
-                ok, msg = imap_append_inbox(ref, raw)
-                self._append_line(f'IMAP APPEND  {msg}')
-                if not ok:
-                    messagebox.showerror('IMAP', msg)
-                    return
-            mid, summary = send_smtp(account, raw, from_addr, to_addr)
+                _channel, _mid, summary = deliver_client_message(
+                    use_imap_append=True,
+                    imap_account=ref,
+                    smtp_account=account,
+                    raw_message=raw,
+                    envelope_from=from_addr,
+                    envelope_to=to_addr,
+                )
+                self._append_line(f'IMAP APPEND  {summary}')
+                return
+            if tab_key == 'client':
+                _channel, mid, summary = deliver_client_message(
+                    use_imap_append=False,
+                    imap_account=None,
+                    smtp_account=account,
+                    raw_message=raw,
+                    envelope_from=from_addr,
+                    envelope_to=to_addr,
+                )
+            else:
+                mid, summary = send_smtp(account, raw, from_addr, to_addr)
             self._append_line(f'Message-ID={mid or "(нет)"}  Ответ: {summary}')
+        except ImapAppendFailed as exc:
+            self._append_line(f'IMAP APPEND  {exc}')
+            messagebox.showerror('IMAP', str(exc))
         except Exception as exc:
             self._append_line(f'Ошибка отправки: {exc}')
             messagebox.showerror('SMTP', str(exc))

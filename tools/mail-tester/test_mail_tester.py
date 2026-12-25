@@ -16,6 +16,7 @@ sys.path.insert(0, str(PKG_DIR))
 from builders import build_message, list_attachment_names, subject_of  # noqa: E402
 from scenarios import SCENARIOS  # noqa: E402
 import settings_store  # noqa: E402
+from delivery import ImapAppendFailed, deliver_client_message  # noqa: E402
 from transport import MailAccount, send_smtp  # noqa: E402
 
 
@@ -94,6 +95,51 @@ class PasswordNotPersistedTests(unittest.TestCase):
                 self.assertNotIn('password', loaded.get('client', {}))
             finally:
                 settings_store.settings_path = orig  # type: ignore[method-assign]
+
+
+class ImapAppendDeliveryTests(unittest.TestCase):
+    def test_append_success_does_not_call_smtp(self) -> None:
+        from unittest.mock import patch
+
+        raw = b'From: a@x.test\r\nTo: b@x.test\r\n\r\n'
+        smtp_acct = MailAccount('smtp', 587, 'starttls', 'u', 'p')
+        imap_acct = MailAccount('imap', 993, 'ssl', 'iu', 'ip')
+        with patch('delivery.imap_append_inbox', return_value=(True, 'IMAP APPEND INBOX OK')) as append:
+            with patch('delivery.send_smtp') as smtp:
+                channel, mid, summary = deliver_client_message(
+                    use_imap_append=True,
+                    imap_account=imap_acct,
+                    smtp_account=smtp_acct,
+                    raw_message=raw,
+                    envelope_from='a@x.test',
+                    envelope_to='b@x.test',
+                )
+        self.assertEqual(channel, 'imap_append')
+        self.assertEqual(summary, 'IMAP APPEND INBOX OK')
+        append.assert_called_once()
+        smtp.assert_not_called()
+
+    def test_append_failure_does_not_call_smtp(self) -> None:
+        from unittest.mock import patch
+
+        raw = b'From: a@x.test\r\nTo: b@x.test\r\n\r\n'
+        smtp_acct = MailAccount('smtp', 587, 'starttls', 'u', 'p')
+        imap_acct = MailAccount('imap', 993, 'ssl', 'iu', 'ip')
+        with patch(
+            'delivery.imap_append_inbox',
+            return_value=(False, 'APPEND failed: NO'),
+        ):
+            with patch('delivery.send_smtp') as smtp:
+                with self.assertRaises(ImapAppendFailed):
+                    deliver_client_message(
+                        use_imap_append=True,
+                        imap_account=imap_acct,
+                        smtp_account=smtp_acct,
+                        raw_message=raw,
+                        envelope_from='a@x.test',
+                        envelope_to='b@x.test',
+                    )
+                smtp.assert_not_called()
 
 
 class SmokeSmtpSendTests(unittest.TestCase):
