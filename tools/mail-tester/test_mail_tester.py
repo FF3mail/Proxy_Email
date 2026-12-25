@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from email import message_from_bytes, policy
 from pathlib import Path
+import tkinter as tk
 
 PKG_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(PKG_DIR))
@@ -63,6 +64,19 @@ class BuildScenarioTests(unittest.TestCase):
             oversize_bytes=0,
         )
         self.assertEqual(len(list_attachment_names(raw)), 21)
+
+    def test_oversize_default_wire_size_is_below_200_mib(self) -> None:
+        raw = build_message(
+            'inbound_oversize',
+            from_addr='client@example.test',
+            to_addr='referent@example.test',
+            oversize_bytes=200 * 1024 * 1024 + 1,
+            template_prefix='Re: ',
+        )
+        self.assertEqual(subject_of(raw), 'a.zip')
+        self.assertEqual(list_attachment_names(raw), ['a.zip'])
+        self.assertLess(len(raw), 200 * 1024 * 1024)
+        self.assertGreater(len(raw), 200 * 1024)
 
     def test_outbound_template_no_attachments(self) -> None:
         raw = build_message(
@@ -180,6 +194,10 @@ class FormLoadDoesNotWipeDefaultsTests(unittest.TestCase):
                 self.assertEqual(app._widgets['referent']['port'].get(), '587')
                 self.assertEqual(app._widgets['referent']['encryption'].get(), 'starttls')
                 self.assertEqual(app._widgets['client']['port'].get(), '587')
+                panel = app._widgets['client']['info'].get('1.0', tk.END)
+                self.assertIn('Тема: a.zip', panel)
+                self.assertIn('Размер письма:', panel)
+                self.assertIn('байт', panel)
             finally:
                 if app is not None:
                     app.window.destroy()
@@ -363,6 +381,40 @@ class SmokeSmtpSendTests(unittest.TestCase):
             self.assertIn('OK', summary.upper())
             self.assertTrue(mid.startswith('<'))
             self.assertEqual(srv.received_count, 1)
+        finally:
+            srv.stop()
+
+    def test_smoke_local_smtp_auth_matches_saved_bytes(self) -> None:
+        from local_smtp_server import LocalSmtpServer
+        from sent_store import save_sent_copy
+
+        user = 'tester'
+        secret = 'local-test-secret'
+        srv = LocalSmtpServer(username=user, password=secret)
+        host, port = srv.start()
+        try:
+            raw = build_message(
+                'inbound_normal',
+                from_addr='smoke@local.test',
+                to_addr='dest@local.test',
+                oversize_bytes=0,
+            )
+            acct = MailAccount(
+                host=host,
+                port=port,
+                encryption='plain',
+                login=user,
+                password=secret,
+            )
+            mid, summary = send_smtp(
+                acct, raw, 'smoke@local.test', 'dest@local.test'
+            )
+            self.assertIn('OK', summary.upper())
+            self.assertTrue(mid.startswith('<'))
+            self.assertEqual(srv.received_count, 1)
+            with tempfile.TemporaryDirectory() as tmp:
+                saved = save_sent_copy(raw, 'inbound_normal', tmp)
+                self.assertEqual(saved.eml_path.read_bytes(), srv.received_messages[0])
         finally:
             srv.stop()
 

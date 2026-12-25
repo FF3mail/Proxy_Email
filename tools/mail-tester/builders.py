@@ -191,3 +191,13 @@ def subject_of(raw: bytes) -> str:
 
     msg = message_from_bytes(raw, policy=policy.SMTP)
     return str(msg.get('Subject') or '')
+
+
+def scenario_panel_meta(raw: bytes) -> str:
+    names = list_attachment_names(raw)
+    shown = ', '.join(n if n else '(без имени)' for n in names) if names else 'нет'
+    return (
+        f'Тема: {subject_of(raw)}\n'
+        f'Размер письма: {len(raw)} байт\n'
+        f'Вложения ({len(names)}): {shown}'
+    )

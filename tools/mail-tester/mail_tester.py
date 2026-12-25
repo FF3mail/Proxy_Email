@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import messagebox, scrolledtext, ttk
 from typing import Any, Dict, Optional
 
-from builders import build_message
+from builders import build_message, scenario_panel_meta
 from scenarios import SCENARIOS, scenario_by_id, scenarios_for_tab
 from settings_store import load_settings, save_settings
 from delivery import ImapAppendFailed, deliver_client_message
@@ -49,9 +49,11 @@ class MailTesterApp:
         ttk.Label(global_row, text='Лимит размера (байт):').grid(row=0, column=0, sticky=tk.W)
         self.entry_oversize = ttk.Entry(global_row, width=16)
         self.entry_oversize.grid(row=0, column=1, sticky=tk.W, padx=4)
+        self.entry_oversize.bind('<FocusOut>', lambda _e: self._refresh_scenario_panels())
         ttk.Label(global_row, text='Префикс шаблона темы:').grid(row=0, column=2, sticky=tk.W)
         self.entry_template = ttk.Entry(global_row, width=12)
         self.entry_template.grid(row=0, column=3, sticky=tk.W, padx=4)
+        self.entry_template.bind('<FocusOut>', lambda _e: self._refresh_scenario_panels())
         ttk.Label(global_row, text='Папка отправленных:').grid(row=1, column=0, sticky=tk.W, pady=2)
         self.entry_sent_dir = ttk.Entry(global_row, width=40)
         self.entry_sent_dir.grid(row=1, column=1, columnspan=2, sticky=tk.EW, padx=4, pady=2)
@@ -159,17 +161,50 @@ class MailTesterApp:
         items = scenarios_for_tab(tab_key)
         return items[0].id if items else 'inbound_normal'
 
-    def _on_scenario(self, tab_key: str) -> None:
+    def _current_build_kwargs(self) -> Dict[str, Any]:
+        try:
+            oversize = int(self.entry_oversize.get().strip())
+        except ValueError:
+            oversize = 200 * 1024 * 1024 + 1
+        return {
+            'oversize_bytes': oversize,
+            'template_prefix': self.entry_template.get(),
+        }
+
+    def _refresh_scenario_panels(self) -> None:
+        if getattr(self, '_loading', False):
+            return
+        for tab_key in ('client', 'referent'):
+            self._fill_scenario_panel(tab_key)
+        self._save_from_form()
+
+    def _fill_scenario_panel(self, tab_key: str) -> None:
         sid = self._scenario_id_for_tab(tab_key)
         sc = scenario_by_id(sid)
+        kwargs = self._current_build_kwargs()
+        try:
+            raw = build_message(
+                sid,
+                from_addr='client@example.test',
+                to_addr='referent@example.test',
+                oversize_bytes=kwargs['oversize_bytes'],
+                template_prefix=kwargs['template_prefix'],
+            )
+            meta = scenario_panel_meta(raw)
+        except Exception as exc:
+            meta = f'Тема/размер: не удалось собрать письмо ({exc})'
         info: scrolledtext.ScrolledText = self._widgets[tab_key]['info']
         info.configure(state=tk.NORMAL)
         info.delete('1.0', tk.END)
         info.insert(
             tk.END,
-            f"Отправка:\n{sc.send_description_ru}\n\nОжидаемый результат (RC 9a2c94d):\n{sc.expected_ru}",
+            f"Отправка:\n{sc.send_description_ru}\n\n{meta}\n\n"
+            f"Ожидаемый результат (RC 9a2c94d):\n{sc.expected_ru}",
         )
         info.configure(state=tk.DISABLED)
+
+    def _on_scenario(self, tab_key: str) -> None:
+        self._fill_scenario_panel(tab_key)
         self._save_from_form()
 
     def _load_into_form(self) -> None:
