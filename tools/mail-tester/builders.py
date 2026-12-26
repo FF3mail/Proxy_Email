@@ -12,12 +12,29 @@ from email.mime.text import MIMEText
 from email.utils import formatdate, make_msgid
 from typing import List, Optional, Sequence, Tuple
 
+DEFAULT_OVERSIZE_BYTES = 2 * 1024 * 1024
+
 
 def _tiny_zip(name: str = 'payload.txt', data: bytes = b'test') -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(name, data)
     return buf.getvalue()
+
+
+def _stored_zip(name: str, data: bytes) -> bytes:
+    """Uncompressed ZIP so the attachment size stays on the wire."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_STORED) as zf:
+        zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def _incompressible_bytes(length: int) -> bytes:
+    """Deterministic bytes that do not collapse under DEFLATE."""
+    if length <= 0:
+        return b''
+    return bytes((i * 37 + 11) % 256 for i in range(length))
 
 
 def _attach_bytes(
@@ -124,13 +141,36 @@ def _inbound_nameless(from_addr: str, to_addr: str) -> bytes:
     return mixed.as_bytes(policy=policy.SMTP)
 
 
-def _inbound_oversize(from_addr: str, to_addr: str, target_size: int) -> bytes:
+def _oversize_raw(from_addr: str, to_addr: str, payload_len: int) -> bytes:
     mixed = _envelope(from_addr, to_addr, 'a.zip')
-    # Pad zip payload so the whole message exceeds target_size.
-    pad = max(target_size, 1024)
-    payload = _tiny_zip('big.bin', b'0' * pad)
+    payload = _stored_zip('big.bin', _incompressible_bytes(max(payload_len, 0)))
     _attach_bytes(mixed, payload, 'a.zip')
     return mixed.as_bytes(policy=policy.SMTP)
+
+
+def _inbound_oversize(from_addr: str, to_addr: str, target_size: int) -> bytes:
+    """Build a letter whose RFC822 size is at least target_size (whole message)."""
+    target = int(target_size) if target_size else DEFAULT_OVERSIZE_BYTES
+    if target < 1:
+        target = DEFAULT_OVERSIZE_BYTES
+    # Base64 expands stored ZIP bytes by about 4/3; start near the target.
+    payload_len = max(int(target * 3 / 4) - 800, 0)
+    raw = _oversize_raw(from_addr, to_addr, payload_len)
+    for _ in range(24):
+        size = len(raw)
+        if size >= target and size - target <= 256:
+            return raw
+        delta = target - size
+        step = int(delta * 3 / 4)
+        if step == 0:
+            step = 1 if delta > 0 else -1
+        payload_len = max(0, payload_len + step)
+        raw = _oversize_raw(from_addr, to_addr, payload_len)
+    if len(raw) < target:
+        while len(raw) < target:
+            payload_len += max(64, int((target - len(raw)) * 3 / 4))
+            raw = _oversize_raw(from_addr, to_addr, payload_len)
+    return raw
 
 
 def _inbound_nested(from_addr: str, to_addr: str) -> bytes:

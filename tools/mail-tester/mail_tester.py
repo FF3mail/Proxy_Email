@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import messagebox, scrolledtext, ttk
 from typing import Any, Dict, Optional
 
-from builders import build_message, scenario_panel_meta
+from builders import DEFAULT_OVERSIZE_BYTES, build_message, scenario_panel_meta
 from scenarios import SCENARIOS, scenario_by_id, scenarios_for_tab
 from settings_store import load_settings, save_settings
 from delivery import ImapAppendFailed, deliver_client_message
@@ -46,7 +46,7 @@ class MailTesterApp:
         ).pack(side=tk.LEFT)
         global_row = ttk.LabelFrame(self.window, text='Параметры сценариев')
         global_row.pack(fill=tk.X, padx=6, pady=4)
-        ttk.Label(global_row, text='Лимит размера (байт):').grid(row=0, column=0, sticky=tk.W)
+        ttk.Label(global_row, text='Размер письма (байт):').grid(row=0, column=0, sticky=tk.W)
         self.entry_oversize = ttk.Entry(global_row, width=16)
         self.entry_oversize.grid(row=0, column=1, sticky=tk.W, padx=4)
         self.entry_oversize.bind('<FocusOut>', lambda _e: self._refresh_scenario_panels())
@@ -139,7 +139,7 @@ class MailTesterApp:
         ttk.Label(frm, text='Что отправляется / ожидаемый результат').grid(
             row=row, column=0, sticky=tk.NW
         )
-        info = scrolledtext.ScrolledText(frm, height=8, width=60, state=tk.DISABLED)
+        info = scrolledtext.ScrolledText(frm, height=16, width=60, state=tk.DISABLED)
         info.grid(row=row, column=1, columnspan=2, sticky=tk.NSEW)
         self._widgets[tab_key]['info'] = info
         row += 1
@@ -165,7 +165,7 @@ class MailTesterApp:
         try:
             oversize = int(self.entry_oversize.get().strip())
         except ValueError:
-            oversize = 200 * 1024 * 1024 + 1
+            oversize = DEFAULT_OVERSIZE_BYTES
         return {
             'oversize_bytes': oversize,
             'template_prefix': self.entry_template.get(),
@@ -343,7 +343,7 @@ class MailTesterApp:
         try:
             oversize = int(self.entry_oversize.get().strip())
         except ValueError:
-            oversize = 200 * 1024 * 1024 + 1
+            oversize = DEFAULT_OVERSIZE_BYTES
         raw = build_message(
             sid,
             from_addr=from_addr,

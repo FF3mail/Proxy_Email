@@ -38,7 +38,7 @@ def default_settings() -> Dict[str, Any]:
             'to': '',
         },
         'allow_self_signed': False,
-        'oversize_bytes': 200 * 1024 * 1024 + 1,
+        'oversize_bytes': 2 * 1024 * 1024,
         'template_prefix': 'Re: ',
         'sent_folder': 'sent',
         'last_scenario_client': 'inbound_normal',

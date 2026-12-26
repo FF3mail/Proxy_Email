@@ -127,7 +127,27 @@ SCENARIOS: List[Scenario] = [
         id='inbound_oversize',
         title_ru='Входящее: превышение лимита размера',
         tab='client',
-        send_description_ru='Размер задаётся полем «Лимит размера» (по умолчанию чуть выше 200 МиБ).',
+        send_description_ru=(
+            'Письмо с вложением a.zip. Поле «Размер письма» задаёт размер всего письма '
+            'на проводе (несжимаемые stored-данные ZIP), по умолчанию 2 МиБ = 2097152 байт. '
+            'Администратор сначала снижает MAX_INBOUND_MESSAGE_BYTES до 1048576 systemd drop-in, '
+            'как в ACC-50:\n'
+            'mkdir -p /etc/systemd/system/mail-proxy.service.d\n'
+            "printf '%s\\n' '[Service]' 'Environment=MAX_INBOUND_MESSAGE_BYTES=1048576' "
+            '> /etc/systemd/system/mail-proxy.service.d/mail-tester-size.conf\n'
+            'systemctl daemon-reload\n'
+            'systemctl restart mail-proxy\n'
+            'Затем отправить письмо и ждать 3 цикла опроса IMAP '
+            '(IMAP_POLL_INTERVAL=60 с, около 3 минут). После проверки снять только этот drop-in, '
+            'не трогая routing.conf:\n'
+            'rm -f /etc/systemd/system/mail-proxy.service.d/mail-tester-size.conf\n'
+            'systemctl daemon-reload\n'
+            'systemctl restart mail-proxy\n'
+            'Если лимит вернуть слишком рано (до трёх циклов пропуска), после перезапуска '
+            'письмо ~2 МиБ окажется меньше восстановленного лимита 200 МиБ и будет обработано '
+            'как обычное входящее: доставлено референту. Сценарий ACC-50 не выполнится. '
+            'Перезапуск службы также обнуляет счётчик пропусков.'
+        ),
         expected_ru=(
             'Пока размер > MAX_INBOUND_MESSAGE_BYTES: пропуск без удаления (до 3 циклов). '
             'После MAX_SIZE_SKIP_RETRIES=3 — только \\Seen, письмо остаётся (DEV-22). '

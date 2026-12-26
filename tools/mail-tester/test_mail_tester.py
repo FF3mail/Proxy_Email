@@ -65,18 +65,32 @@ class BuildScenarioTests(unittest.TestCase):
         )
         self.assertEqual(len(list_attachment_names(raw)), 21)
 
-    def test_oversize_default_wire_size_is_below_200_mib(self) -> None:
+    def test_oversize_default_wire_size_is_whole_message(self) -> None:
+        target = 2 * 1024 * 1024
         raw = build_message(
             'inbound_oversize',
             from_addr='client@example.test',
             to_addr='referent@example.test',
-            oversize_bytes=200 * 1024 * 1024 + 1,
+            oversize_bytes=target,
             template_prefix='Re: ',
         )
         self.assertEqual(subject_of(raw), 'a.zip')
         self.assertEqual(list_attachment_names(raw), ['a.zip'])
+        self.assertGreaterEqual(len(raw), target)
+        self.assertLessEqual(len(raw), target + 256)
+        self.assertGreater(len(raw), 1048576)
         self.assertLess(len(raw), 200 * 1024 * 1024)
-        self.assertGreater(len(raw), 200 * 1024)
+
+    def test_oversize_field_sets_requested_wire_size(self) -> None:
+        for target in (4096, 65536, 1048577):
+            raw = build_message(
+                'inbound_oversize',
+                from_addr='client@example.test',
+                to_addr='referent@example.test',
+                oversize_bytes=target,
+            )
+            self.assertGreaterEqual(len(raw), target, target)
+            self.assertLessEqual(len(raw), target + 256, (target, len(raw)))
 
     def test_outbound_template_no_attachments(self) -> None:
         raw = build_message(
